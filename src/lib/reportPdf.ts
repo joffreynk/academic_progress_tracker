@@ -699,48 +699,9 @@ export async function buildStudentPdf(input: {
       }
     }
     const clubEstimate = w.estimateTable(clubHead, clubRows, clubWidths, clubFont, clubPad, true) + 17 + 10;
-    if (w.fits(clubEstimate)) {
-      w.sectionCompact(`${sectionNo++}. Clubs & activities`);
-      w.table(clubHead, clubRows, { fontSize: clubFont, widths: clubWidths, pad: clubPad });
-    }
-  }
-
-  if (raw.length) {
-    const recentFont = 6.5;
-    const recentPad = 2.5;
-    const recentWidths = fitWidths(w.content, [74, 62, 172, 68, 107]);
-    const recentHead = ['DATE(S)', 'SUBJECT', 'TOPIC', 'PERF.', 'COMMENT'];
-    const sorted = [...raw].sort((a, b) => b.lessonDate.localeCompare(a.lessonDate));
-    type RecentGroup = { from: string; to: string; count: number; subject: string; topic: string; performance: string | null; comment: string | null };
-    const groups: RecentGroup[] = [];
-    for (const r of sorted) {
-      const topic = r.topic || '';
-      const performance = r.performance || null;
-      const comment = r.comment || null;
-      const last = groups[groups.length - 1];
-      if (last && last.subject === r.subjectName && last.topic === topic && last.performance === performance && last.comment === comment) {
-        last.from = r.lessonDate;
-        last.count += 1;
-        continue;
-      }
-      groups.push({ from: r.lessonDate, to: r.lessonDate, count: 1, subject: r.subjectName, topic, performance, comment });
-    }
-    const recent = groups.slice(0, 6);
-    const covered = recent.reduce((sum, g) => sum + g.count, 0);
-    const dateLabel = (g: RecentGroup) => (g.count === 1 ? g.from : `${g.from} - ${g.to.slice(5)} (${g.count})`);
-    const recentRows = recent.map((g) => [
-      w.clip(dateLabel(g), recentFont, recentWidths[0] - recentPad * 2, 1),
-      w.clip(g.subject, recentFont, recentWidths[1] - recentPad * 2, 1),
-      w.clip(g.topic || '—', recentFont, recentWidths[2] - recentPad * 2, 2),
-      g.performance ? w.clip(pretty(g.performance), recentFont, recentWidths[3] - recentPad * 2, 1) : '—',
-      w.clip(g.comment || '—', recentFont, recentWidths[4] - recentPad * 2, 2),
-    ]);
-    const recentEstimate = w.estimateTable(recentHead, recentRows, recentWidths, recentFont, recentPad, true) + 17 + 10 + 14;
-    if (w.fits(recentEstimate)) {
-      w.sectionCompact(`${sectionNo++}. Recent activity`);
-      w.text(`Latest ${recent.length} ${recent.length === 1 ? 'row' : 'rows'} covering ${covered} of ${raw.length} observations; sessions sharing topic and level are grouped.`, { size: 7, color: MUTED, gap: 3 });
-      w.table(recentHead, recentRows, { fontSize: recentFont, widths: recentWidths, pad: recentPad });
-    }
+    w.need(clubEstimate);
+    w.sectionCompact(`${sectionNo++}. Clubs & activities`);
+    w.table(clubHead, clubRows, { fontSize: clubFont, widths: clubWidths, pad: clubPad });
   }
 
   if (months.length > 1 && comparable.length) {

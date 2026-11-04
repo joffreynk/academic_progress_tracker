@@ -112,7 +112,7 @@ test('pdf: student follow-up fits one page with all summary data', async () => {
   assert.ok(/Month over month/i.test(text), 'the month-over-month comparison must be present');
   assert.ok(text.includes('All subjects combined'), 'the combined comparison must be present');
   assert.ok(/Teacher comments/i.test(text), 'the teacher comments section must be present');
-  assert.ok(/Recent activity/i.test(text), 'the recent activity section must be present');
+  assert.ok(!/Recent activity/i.test(text), 'the recent activity section must not be present');
   assert.ok(text.includes('Class teacher signature'), 'the signature block must be present');
   assert.ok(text.includes('Page 1 of 1'), 'the footer must show the page count');
   assert.ok(!/report information/i.test(text), 'the report information block must not be rendered');
@@ -188,7 +188,7 @@ test('pdf: KPI counts stay whole and one comment per subject is listed', async (
   );
   assert.ok(!/[\u0085\u2026]/.test(text), 'no cell in the report may end with an ellipsis');
   assert.ok(!text.includes('Needs improvement observation'), 'no default comment may be invented for a flagged row');
-  const comments = text.slice(text.indexOf('2. TEACHER COMMENTS'), text.indexOf('3. RECENT ACTIVITY'));
+  const comments = text.slice(text.indexOf('2. TEACHER COMMENTS'));
   assert.equal(comments.split('needs improvement on performance').length - 1, 1, 'Mathematics lists its written comment exactly once');
   assert.equal(comments.split('Needs to focus in class').length - 1, 1, 'Physics lists its single general comment exactly once');
   assert.ok(text.includes('Basita Mohammed') && text.includes('Alsen Atuhura'), 'teacher names must print in full');

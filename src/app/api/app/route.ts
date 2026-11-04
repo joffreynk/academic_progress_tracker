@@ -16,6 +16,7 @@ import { monthlyEntryInput, entryObservations, isValidMonth, monthOverlapsYear, 
 import { runTransaction } from '@/db';
 
 export const dynamic='force-dynamic';
+const chunk=<T>(arr:T[],size=60):T[][]=>{const res:T[][]=[];for(let i=0;i<arr.length;i+=size)res.push(arr.slice(i,i+size));return res;};
 const fail=(e:unknown)=>{ if(e instanceof AppError){ console.error(`[api] AppError ${e.status}: ${e.message}`); return Response.json({error:e.message},{status:e.status}); } if(e instanceof z.ZodError){ console.error('[api] ZodError:', JSON.stringify(e.issues)); const detail=e.issues.slice(0,4).map(i=>`${i.path.join('.')||'value'}: ${i.message}`).join('; '); return Response.json({error:detail||'Invalid input'},{status:400}); } const message=e instanceof Error?e.message:''; if(/unique (constraint|index)/i.test(message)){ console.error('[api] unique constraint',message); return Response.json({error:'A record with those details already exists.'},{status:409}); } console.error('Application request failed',e); return Response.json({error:'The request could not be completed.'},{status:500}); };
 const str=(v:unknown)=>z.string().max(200).parse(v);
 // Academic year / term dates are compared as strings everywhere, so a malformed value would
@@ -234,7 +235,8 @@ const lessonRecords = await db.select({
    let monthlyData:(typeof legacyLessonData)[number][]=[];
    if(monthlyHeaders.length){
     const headerIds=monthlyHeaders.map(h=>h.entry.id);
-       const studentRows=await db.select({monthlyEntryId:monthlyStudentEntries.monthlyEntryId,studentId:students.id,studentName:sql<string>`coalesce(${monthlyStudentEntries.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${monthlyStudentEntries.studentCodeSnapshot}, ${students.studentId})`,punctuality:monthlyStudentEntries.punctuality,performance:monthlyStudentEntries.performance,participation:monthlyStudentEntries.participation,homework:monthlyStudentEntries.homework,conduct:monthlyStudentEntries.conduct,comment:monthlyStudentEntries.comment}).from(monthlyStudentEntries).innerJoin(students,eq(students.id,monthlyStudentEntries.studentId)).where(inArray(monthlyStudentEntries.monthlyEntryId,headerIds)).orderBy(students.fullName).limit(20001);
+     const studentRowsBatches=await Promise.all(chunk(headerIds,60).map(b=>db.select({monthlyEntryId:monthlyStudentEntries.monthlyEntryId,studentId:students.id,studentName:sql<string>`coalesce(${monthlyStudentEntries.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${monthlyStudentEntries.studentCodeSnapshot}, ${students.studentId})`,punctuality:monthlyStudentEntries.punctuality,performance:monthlyStudentEntries.performance,participation:monthlyStudentEntries.participation,homework:monthlyStudentEntries.homework,conduct:monthlyStudentEntries.conduct,comment:monthlyStudentEntries.comment}).from(monthlyStudentEntries).innerJoin(students,eq(students.id,monthlyStudentEntries.studentId)).where(inArray(monthlyStudentEntries.monthlyEntryId,b)).orderBy(students.fullName)));
+     const studentRows=studentRowsBatches.flat();
       if(studentRows.length>20000) throw new AppError(`This period covers more than 20,000 observations. Shorten the date range or select a class or subject.`,413);
     const rowsByEntry=new Map<string,MonthlyStudentRow[]>();
     for(const row of studentRows){const list=rowsByEntry.get(row.monthlyEntryId)||[];list.push(row);rowsByEntry.set(row.monthlyEntryId,list);}
@@ -251,19 +253,25 @@ const lessonRecords = await db.select({
     const reportStudentIds=[...new Set(data.map(r=>r.studentId))];
     let clubsByStudent:Record<string,StudentClubSummary[]>={};
     if(reportStudentIds.length){
-      const memberRows=await db.select({studentId:clubMembers.studentId,clubId:clubMembers.clubId,clubName:clubs.name}).from(clubMembers).innerJoin(clubs,eq(clubs.id,clubMembers.clubId)).where(and(eq(clubs.organizationId,org.id),inArray(clubMembers.studentId,reportStudentIds))).limit(5001);
+      const memberBatches=await Promise.all(chunk(reportStudentIds,60).map(b=>db.select({studentId:clubMembers.studentId,clubId:clubMembers.clubId,clubName:clubs.name}).from(clubMembers).innerJoin(clubs,eq(clubs.id,clubMembers.clubId)).where(and(eq(clubs.organizationId,org.id),inArray(clubMembers.studentId,b)))));
+      const memberRows=memberBatches.flat();
       if(memberRows.length>5000) throw new AppError('These students belong to more than 5,000 club memberships. Filter by class to narrow the report.',413);
       const clubIds=[...new Set(memberRows.map(m=>m.clubId))];
       let activityRows:{id:string;clubId:string;activityDate:string;title:string}[]=[];
-      // Both queries must be bounded by what summarizeClubs() keeps — the period and these students.
+      // Both queries must be bounded by what summarizeClubs() keeps - the period and these students.
       // Counting a club's whole history and then throwing would kill the report on data it discards.
-      if(clubIds.length){ activityRows=await db.select({id:clubActivities.id,clubId:clubActivities.clubId,activityDate:clubActivities.activityDate,title:clubActivities.title}).from(clubActivities).where(and(inArray(clubActivities.clubId,clubIds),gte(clubActivities.activityDate,period.from),lte(clubActivities.activityDate,period.to))).limit(5001);
+      const clubDateFrom=period.from.slice(0,7);
+      const clubDateTo=period.to.slice(0,7)+'-99';
+      if(clubIds.length){ const actBatches=await Promise.all(chunk(clubIds,60).map(b=>db.select({id:clubActivities.id,clubId:clubActivities.clubId,activityDate:clubActivities.activityDate,title:clubActivities.title}).from(clubActivities).where(and(inArray(clubActivities.clubId,b),gte(clubActivities.activityDate,clubDateFrom),lte(clubActivities.activityDate,clubDateTo))))); activityRows=actBatches.flat();
         if(activityRows.length>5000) throw new AppError('This period contains more than 5,000 club activities for these students. Shorten the date range to narrow the report.',413);
       }
       const clubNameById=new Map(memberRows.map(m=>[m.clubId,m.clubName]));
       let recordRows:{studentId:string;clubId:string;activityId:string;activityDate:string;title:string;performance:string|null;comment:string|null;punctuality:string|null;participation:string|null;conduct:string|null}[]=[];
       if(activityRows.length){
-        recordRows=await db.select({studentId:clubActivityRecords.studentId,clubId:clubActivities.clubId,activityId:clubActivityRecords.clubActivityId,activityDate:clubActivities.activityDate,title:clubActivities.title,performance:clubActivityRecords.performance,comment:clubActivityRecords.comment,punctuality:clubActivityRecords.punctuality,participation:clubActivityRecords.participation,conduct:clubActivityRecords.conduct}).from(clubActivityRecords).innerJoin(clubActivities,eq(clubActivities.id,clubActivityRecords.clubActivityId)).where(and(inArray(clubActivityRecords.clubActivityId,activityRows.map(a=>a.id)),inArray(clubActivityRecords.studentId,reportStudentIds),gte(clubActivities.activityDate,period.from),lte(clubActivities.activityDate,period.to))).limit(5001);
+        const actIds=activityRows.map(a=>a.id);
+        const stuSet=new Set(reportStudentIds);
+        const recBatches=await Promise.all(chunk(actIds,60).map(b=>db.select({studentId:clubActivityRecords.studentId,clubId:clubActivities.clubId,activityId:clubActivityRecords.clubActivityId,activityDate:clubActivities.activityDate,title:clubActivities.title,performance:clubActivityRecords.performance,comment:clubActivityRecords.comment,punctuality:clubActivityRecords.punctuality,participation:clubActivityRecords.participation,conduct:clubActivityRecords.conduct}).from(clubActivityRecords).innerJoin(clubActivities,eq(clubActivities.id,clubActivityRecords.clubActivityId)).where(and(inArray(clubActivityRecords.clubActivityId,b),gte(clubActivities.activityDate,clubDateFrom),lte(clubActivities.activityDate,clubDateTo)))));
+        recordRows=recBatches.flat().filter(r=>stuSet.has(r.studentId));
         if(recordRows.length>5000) throw new AppError('This period contains more than 5,000 club activity records for these students. Shorten the date range to narrow the report.',413);
       }
       clubsByStudent=summarizeClubs(
@@ -315,7 +323,8 @@ const lessonRecords = await db.select({
   const entryIds=[...new Set(monthlyRows.map(r=>r.monthlyEntryId))];
   const monthlyObs=[];
   if(entryIds.length){
-    const monthlyHeaders=await db.select({entry:monthlyEntries,className:classes.name,subjectName:subjects.name,teacherName:teachers.name}).from(monthlyEntries).innerJoin(classes,eq(classes.id,monthlyEntries.classId)).innerJoin(subjects,eq(subjects.id,monthlyEntries.subjectId)).innerJoin(teachers,eq(teachers.id,monthlyEntries.teacherId)).where(inArray(monthlyEntries.id,entryIds));
+    const headerBatches=await Promise.all(chunk(entryIds,60).map(b=>db.select({entry:monthlyEntries,className:classes.name,subjectName:subjects.name,teacherName:teachers.name}).from(monthlyEntries).innerJoin(classes,eq(classes.id,monthlyEntries.classId)).innerJoin(subjects,eq(subjects.id,monthlyEntries.subjectId)).innerJoin(teachers,eq(teachers.id,monthlyEntries.teacherId)).where(inArray(monthlyEntries.id,b))));
+    const monthlyHeaders=headerBatches.flat();
     const rowsByEntry=new Map<string,MonthlyStudentRow[]>();
     for(const row of monthlyRows){const list=rowsByEntry.get(row.monthlyEntryId)||[];list.push(row);rowsByEntry.set(row.monthlyEntryId,list);}
     for(const h of monthlyHeaders) monthlyObs.push(...entryObservations(h.entry,rowsByEntry.get(h.entry.id)||[],h.className,h.subjectName,h.teacherName,currentSettings));
@@ -402,18 +411,27 @@ const lessonRecords = await db.select({
   // admin with no way in. Truncate explicitly instead and let the screen say how much is missing.
   let recordsTruncated=false; let recordsTotal=0;
   if(ids.length){
-   const [clubTeacherRows,memberRows,activityRows]=await Promise.all([
-    db.select({clubId:clubTeachers.clubId,teacherId:clubTeachers.teacherId,role:clubTeachers.role,teacherName:teachers.name,active:teachers.active}).from(clubTeachers).innerJoin(teachers,eq(teachers.id,clubTeachers.teacherId)).where(inArray(clubTeachers.clubId,ids)).orderBy(teachers.name),
-    db.select({clubId:clubMembers.clubId,studentId:clubMembers.studentId,studentName:students.fullName,studentCode:students.studentId,className:classes.name}).from(clubMembers).innerJoin(students,eq(students.id,clubMembers.studentId)).leftJoin(classes,eq(classes.id,students.classId)).where(inArray(clubMembers.clubId,ids)).orderBy(students.fullName),
-    db.select().from(clubActivities).where(inArray(clubActivities.clubId,ids)).orderBy(desc(clubActivities.activityDate),desc(clubActivities.createdAt)),
+   const idBatches = chunk(ids, 60);
+   const [teacherBatches, memberBatches, activityBatches] = await Promise.all([
+     Promise.all(idBatches.map(b => db.select({clubId:clubTeachers.clubId,teacherId:clubTeachers.teacherId,role:clubTeachers.role,teacherName:teachers.name,active:teachers.active}).from(clubTeachers).innerJoin(teachers,eq(teachers.id,clubTeachers.teacherId)).where(inArray(clubTeachers.clubId,b)).orderBy(teachers.name))),
+     Promise.all(idBatches.map(b => db.select({clubId:clubMembers.clubId,studentId:clubMembers.studentId,studentName:students.fullName,studentCode:students.studentId,className:classes.name}).from(clubMembers).innerJoin(students,eq(students.id,clubMembers.studentId)).leftJoin(classes,eq(classes.id,students.classId)).where(inArray(clubMembers.clubId,b)).orderBy(students.fullName))),
+     Promise.all(idBatches.map(b => db.select().from(clubActivities).where(inArray(clubActivities.clubId,b)).orderBy(desc(clubActivities.activityDate),desc(clubActivities.createdAt)))),
    ]);
-   assignedTeachers=clubTeacherRows;members=memberRows;activities=activityRows;
-   const activityIds=activityRows.map(a=>a.id);
+   assignedTeachers = teacherBatches.flat();
+   members = memberBatches.flat();
+   activities = activityBatches.flat();
+   const activityIds = activities.map(a=>a.id);
    if(activityIds.length){
-    records=await db.select({id:clubActivityRecords.id,clubActivityId:clubActivityRecords.clubActivityId,studentId:clubActivityRecords.studentId,studentName:sql<string>`coalesce(${clubActivityRecords.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${clubActivityRecords.studentCodeSnapshot}, ${students.studentId})`,punctuality:clubActivityRecords.punctuality,performance:clubActivityRecords.performance,participation:clubActivityRecords.participation,conduct:clubActivityRecords.conduct,comment:clubActivityRecords.comment}).from(clubActivityRecords).innerJoin(students,eq(students.id,clubActivityRecords.studentId)).where(inArray(clubActivityRecords.clubActivityId,activityIds)).orderBy(students.fullName).limit(5001);
+    const actBatches = chunk(activityIds, 60);
+    const recBatches = await Promise.all(actBatches.map(b =>
+      db.select({id:clubActivityRecords.id,clubActivityId:clubActivityRecords.clubActivityId,studentId:clubActivityRecords.studentId,studentName:sql<string>`coalesce(${clubActivityRecords.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${clubActivityRecords.studentCodeSnapshot}, ${students.studentId})`,punctuality:clubActivityRecords.punctuality,performance:clubActivityRecords.performance,participation:clubActivityRecords.participation,conduct:clubActivityRecords.conduct,comment:clubActivityRecords.comment}).from(clubActivityRecords).innerJoin(students,eq(students.id,clubActivityRecords.studentId)).where(inArray(clubActivityRecords.clubActivityId,b)).orderBy(students.fullName)
+    ));
+    records = recBatches.flat();
     if(records.length>5000){records=records.slice(0,5000);recordsTruncated=true;
-      const [total]=await db.select({n:sql<number>`CAST(count(*) AS INTEGER)`}).from(clubActivityRecords).where(inArray(clubActivityRecords.clubActivityId,activityIds));
-      recordsTotal=Number(total?.n)||records.length;
+      const countBatches = await Promise.all(actBatches.map(b =>
+        db.select({n:sql<number>`CAST(count(*) AS INTEGER)`}).from(clubActivityRecords).where(inArray(clubActivityRecords.clubActivityId,b))
+      ));
+      recordsTotal = countBatches.reduce((acc, [t]) => acc + (Number(t?.n) || 0), 0);
     }else recordsTotal=records.length;
    }
   }
@@ -426,15 +444,36 @@ const lessonRecords = await db.select({
    const assignedClassIds=(await db.selectDistinct({id:assignments.classId}).from(assignments).where(myAssignment)).map(r=>r.id);
    const myClubIds=(await db.select({id:clubTeachers.clubId}).from(clubTeachers).where(eq(clubTeachers.teacherId,teacher.id))).map(r=>r.id);
    const memberIds=myClubIds.length?(await db.selectDistinct({id:clubMembers.studentId}).from(clubMembers).where(inArray(clubMembers.clubId,myClubIds))).map(r=>r.id):[];
-   const byClass=assignedClassIds.length?inArray(students.classId,assignedClassIds):undefined;
-   const byClub=memberIds.length?inArray(students.id,memberIds):undefined;
-   const gate=byClass&&byClub?or(byClass,byClub):(byClass||byClub);
-    if(gate) studentOptions=await db.select({id:students.id,studentId:students.studentId,fullName:students.fullName,classId:students.classId,className:classes.name}).from(students).leftJoin(classes,eq(classes.id,students.classId)).where(and(eq(students.organizationId,org.id),eq(students.status,'ACTIVE'),gate)).orderBy(students.fullName).limit(2000);
-    // A teacher may pick a child from an assigned class who already sits in a club they cannot see
-    // (`members` only covers their own clubs). One club per child, so this map is at most one row
-    // per option — without it the "already belongs to another club" confirmation never fires for them.
-    const optionIds=studentOptions.map(s=>s.id);
-    if(optionIds.length) otherMemberships=await db.select({studentId:clubMembers.studentId,clubId:clubMembers.clubId,clubName:clubs.name}).from(clubMembers).innerJoin(clubs,eq(clubs.id,clubMembers.clubId)).where(and(eq(clubs.organizationId,org.id),inArray(clubMembers.studentId,optionIds))).limit(2001);
+   const studentMap = new Map<string, { id: string; studentId: string; fullName: string; classId: string; className: string | null }>();
+   if (assignedClassIds.length) {
+     for (const batch of chunk(assignedClassIds, 60)) {
+       const rows = await db.select({ id: students.id, studentId: students.studentId, fullName: students.fullName, classId: students.classId, className: classes.name })
+         .from(students)
+         .leftJoin(classes, eq(classes.id, students.classId))
+         .where(and(eq(students.organizationId, org.id), eq(students.status, 'ACTIVE'), inArray(students.classId, batch)));
+       for (const r of rows) studentMap.set(r.id, r);
+     }
+   }
+   if (memberIds.length) {
+     for (const batch of chunk(memberIds, 60)) {
+       const rows = await db.select({ id: students.id, studentId: students.studentId, fullName: students.fullName, classId: students.classId, className: classes.name })
+         .from(students)
+         .leftJoin(classes, eq(classes.id, students.classId))
+         .where(and(eq(students.organizationId, org.id), eq(students.status, 'ACTIVE'), inArray(students.id, batch)));
+       for (const r of rows) studentMap.set(r.id, r);
+     }
+   }
+   studentOptions = Array.from(studentMap.values()).sort((a, b) => a.fullName.localeCompare(b.fullName)).slice(0, 2000);
+   const optionIds = studentOptions.map(s => s.id);
+   if (optionIds.length) {
+     const omBatches = await Promise.all(chunk(optionIds, 60).map(b =>
+       db.select({ studentId: clubMembers.studentId, clubId: clubMembers.clubId, clubName: clubs.name })
+         .from(clubMembers)
+         .innerJoin(clubs, eq(clubs.id, clubMembers.clubId))
+         .where(and(eq(clubs.organizationId, org.id), inArray(clubMembers.studentId, b)))
+     ));
+     otherMemberships = omBatches.flat().slice(0, 2001);
+   }
   }
    return Response.json({clubs:scoped,teachers:assignedTeachers,members,activities,records,recordsTruncated,recordsTotal,teacherOptions,studentOptions,otherMemberships,role:user.role});
   }
@@ -447,7 +486,8 @@ const lessonRecords = await db.select({
     let allowed=requested;
     if(teacher){
      const mine=(await db.select({clubId:clubTeachers.clubId}).from(clubTeachers).where(eq(clubTeachers.teacherId,teacher.id))).map(r=>r.clubId);
-     const owned=mine.length?(await db.select({studentId:clubMembers.studentId}).from(clubMembers).where(and(inArray(clubMembers.clubId,mine),inArray(clubMembers.studentId,requested)))).map(r=>r.studentId):[];
+     const ownedBatches=mine.length?await Promise.all(chunk(requested,60).map(b=>db.select({studentId:clubMembers.studentId}).from(clubMembers).where(and(inArray(clubMembers.clubId,mine),inArray(clubMembers.studentId,b))))):[];
+     const owned=ownedBatches.flat().map(r=>r.studentId);
      // Cross-subject ratings sit behind the same roster gate as view=students: a teacher only gets the
      // profile for a club member they already teach. Without one the report keeps its club-record cards.
      const assignedClassIds=(await db.selectDistinct({id:assignments.classId}).from(assignments).where(myAssignment)).map(r=>r.id);
@@ -471,17 +511,24 @@ const lessonRecords = await db.select({
    // Only entries that carry a row for one of these students can contribute to their profiles, and
    // those same entries are exactly what the legacy/monthly dedupe needs. Counting every entry in
    // the school would refuse the whole view for a school these students never touch.
-   const carriesOwnRow=exists(db.select({one:sql`1`}).from(monthlyStudentEntries).where(and(eq(monthlyStudentEntries.monthlyEntryId,monthlyEntries.id),inArray(monthlyStudentEntries.studentId,allowed))));
-   const entryHeader=await db.select({entry:monthlyEntries,className:classes.name,subjectName:subjects.name,teacherName:teachers.name}).from(monthlyEntries).innerJoin(classes,eq(classes.id,monthlyEntries.classId)).innerJoin(subjects,eq(subjects.id,monthlyEntries.subjectId)).innerJoin(teachers,eq(teachers.id,monthlyEntries.teacherId)).where(and(eq(monthlyEntries.organizationId,org.id),inArray(monthlyEntries.status,['SUBMITTED','UNDER_REVIEW','APPROVED']),gte(monthlyEntries.month,monthFrom),lte(monthlyEntries.month,monthTo),carriesOwnRow)).orderBy(monthlyEntries.month).limit(1001);
+   // Find entry IDs that carry rows for allowed students without exceeding parameter limits
+   const entryIdBatches=await Promise.all(chunk(allowed,60).map(b=>db.select({id:monthlyStudentEntries.monthlyEntryId}).from(monthlyStudentEntries).where(inArray(monthlyStudentEntries.studentId,b))));
+   const matchingEntryIds=[...new Set(entryIdBatches.flat().map(r=>r.id))];
+   const headerChunks=matchingEntryIds.length?await Promise.all(chunk(matchingEntryIds,60).map(b=>db.select({entry:monthlyEntries,className:classes.name,subjectName:subjects.name,teacherName:teachers.name}).from(monthlyEntries).innerJoin(classes,eq(classes.id,monthlyEntries.classId)).innerJoin(subjects,eq(subjects.id,monthlyEntries.subjectId)).innerJoin(teachers,eq(teachers.id,monthlyEntries.teacherId)).where(and(eq(monthlyEntries.organizationId,org.id),inArray(monthlyEntries.status,['SUBMITTED','UNDER_REVIEW','APPROVED']),gte(monthlyEntries.month,monthFrom),lte(monthlyEntries.month,monthTo),inArray(monthlyEntries.id,b))).orderBy(monthlyEntries.month))):[];
+   const entryHeader=headerChunks.flat();
    // A silent cap here is worse than an error: `monthlyKeys` drives the legacy/monthly dedupe, so
    // a dropped header both omits its monthly rows and re-counts its legacy rows. Refuse instead.
    if(entryHeader.length>1000) throw new AppError('These students have more than 1,000 monthly records in this period. Shorten the date range to build their club profiles.',413);
    const monthlyKeys=new Set(entryHeader.map(h=>`${h.entry.classId}|${h.entry.subjectId}|${h.entry.month}`));
-    const legacyRows=await db.select({classId:lessons.classId,subjectId:lessons.subjectId,lessonDate:lessons.lessonDate,topic:lessons.topic,lessonId:lessons.id,status:lessons.status,studentId:students.id,studentName:sql<string>`coalesce(${records.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${records.studentCodeSnapshot}, ${students.studentId})`,className:sql<string>`coalesce(${lessons.classNameSnapshot}, ${classes.name})`,subjectName:sql<string>`coalesce(${lessons.subjectNameSnapshot}, ${subjects.name})`,teacherName:sql<string>`coalesce(${lessons.teacherNameSnapshot}, ${teachers.name})`,attendance:records.attendanceStatus,performance:records.performance,conduct:records.conduct,punctuality:records.punctuality,homework:records.homework,participation:records.participation,comment:records.comment}).from(records).innerJoin(lessons,eq(lessons.id,records.monthlyLessonId)).innerJoin(students,eq(students.id,records.studentId)).innerJoin(classes,eq(classes.id,lessons.classId)).innerJoin(subjects,eq(subjects.id,lessons.subjectId)).innerJoin(teachers,eq(teachers.id,lessons.teacherId)).where(and(eq(lessons.organizationId,org.id),inArray(lessons.status,['SUBMITTED','UNDER_REVIEW','APPROVED']),gte(lessons.lessonDate,period.from),lte(lessons.lessonDate,period.to),inArray(records.studentId,allowed))).orderBy(lessons.lessonDate).limit(20001);
-    if(legacyRows.length>20000) throw new AppError('These students have more than 20,000 recorded observations in this period. Shorten the date range to build their club profiles.',413);
-    const observations:Observation[]=legacyRows.filter(r=>!monthlyKeys.has(`${r.classId}|${r.subjectId}|${r.lessonDate.slice(0,7)}`)) as unknown as Observation[];
-    if(entryHeader.length){
-      const studentRows=await db.select({monthlyEntryId:monthlyStudentEntries.monthlyEntryId,studentId:students.id,studentName:sql<string>`coalesce(${monthlyStudentEntries.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${monthlyStudentEntries.studentCodeSnapshot}, ${students.studentId})`,punctuality:monthlyStudentEntries.punctuality,performance:monthlyStudentEntries.performance,participation:monthlyStudentEntries.participation,homework:monthlyStudentEntries.homework,conduct:monthlyStudentEntries.conduct,comment:monthlyStudentEntries.comment}).from(monthlyStudentEntries).innerJoin(students,eq(students.id,monthlyStudentEntries.studentId)).where(and(inArray(monthlyStudentEntries.monthlyEntryId,entryHeader.map(h=>h.entry.id)),inArray(monthlyStudentEntries.studentId,allowed))).orderBy(students.fullName).limit(20001);
+   const legacyBatches=await Promise.all(chunk(allowed,60).map(b=>db.select({classId:lessons.classId,subjectId:lessons.subjectId,lessonDate:lessons.lessonDate,topic:lessons.topic,lessonId:lessons.id,status:lessons.status,studentId:students.id,studentName:sql<string>`coalesce(${records.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${records.studentCodeSnapshot}, ${students.studentId})`,className:sql<string>`coalesce(${lessons.classNameSnapshot}, ${classes.name})`,subjectName:sql<string>`coalesce(${lessons.subjectNameSnapshot}, ${subjects.name})`,teacherName:sql<string>`coalesce(${lessons.teacherNameSnapshot}, ${teachers.name})`,attendance:records.attendanceStatus,performance:records.performance,conduct:records.conduct,punctuality:records.punctuality,homework:records.homework,participation:records.participation,comment:records.comment}).from(records).innerJoin(lessons,eq(lessons.id,records.monthlyLessonId)).innerJoin(students,eq(students.id,records.studentId)).innerJoin(classes,eq(classes.id,lessons.classId)).innerJoin(subjects,eq(subjects.id,lessons.subjectId)).innerJoin(teachers,eq(teachers.id,lessons.teacherId)).where(and(eq(lessons.organizationId,org.id),inArray(lessons.status,['SUBMITTED','UNDER_REVIEW','APPROVED']),gte(lessons.lessonDate,period.from),lte(lessons.lessonDate,period.to),inArray(records.studentId,b))).orderBy(lessons.lessonDate)));
+   const legacyRows=legacyBatches.flat();
+   if(legacyRows.length>20000) throw new AppError('These students have more than 20,000 recorded observations in this period. Shorten the date range to build their club profiles.',413);
+   const observations:Observation[]=legacyRows.filter(r=>!monthlyKeys.has(`${r.classId}|${r.subjectId}|${r.lessonDate.slice(0,7)}`)) as unknown as Observation[];
+   if(entryHeader.length){
+     const headerIds=entryHeader.map(h=>h.entry.id);
+     const allowedSet=new Set(allowed);
+     const studentBatches=await Promise.all(chunk(headerIds,60).map(b=>db.select({monthlyEntryId:monthlyStudentEntries.monthlyEntryId,studentId:students.id,studentName:sql<string>`coalesce(${monthlyStudentEntries.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${monthlyStudentEntries.studentCodeSnapshot}, ${students.studentId})`,punctuality:monthlyStudentEntries.punctuality,performance:monthlyStudentEntries.performance,participation:monthlyStudentEntries.participation,homework:monthlyStudentEntries.homework,conduct:monthlyStudentEntries.conduct,comment:monthlyStudentEntries.comment}).from(monthlyStudentEntries).innerJoin(students,eq(students.id,monthlyStudentEntries.studentId)).where(inArray(monthlyStudentEntries.monthlyEntryId,b)).orderBy(students.fullName)));
+     const studentRows=studentBatches.flat().filter(r=>allowedSet.has(r.studentId));
      if(studentRows.length>20000) throw new AppError('These students have more than 20,000 recorded observations in this period. Shorten the date range to build their club profiles.',413);
     const rowsByEntry=new Map<string,MonthlyStudentRow[]>();
     for(const row of studentRows){const list=rowsByEntry.get(row.monthlyEntryId)||[];list.push(row);rowsByEntry.set(row.monthlyEntryId,list);}
@@ -606,8 +653,8 @@ export async function POST(req:Request){try{
       }
       const wanted=new Set(rows.map(r=>r.studentId));
       const current=await tx.select({studentId:monthlyStudentEntries.studentId}).from(monthlyStudentEntries).where(eq(monthlyStudentEntries.monthlyEntryId,id));
-      const stale=current.map((r:{studentId:string})=>r.studentId).filter((sid:string)=>!wanted.has(sid));
-      if(stale.length)await tx.delete(monthlyStudentEntries).where(and(eq(monthlyStudentEntries.monthlyEntryId,id),inArray(monthlyStudentEntries.studentId,stale)));
+      const stale: string[] = current.map((r:{studentId:string})=>r.studentId).filter((sid:string)=>!wanted.has(sid));
+      if(stale.length){for(const b of chunk(stale,60))await tx.delete(monthlyStudentEntries).where(and(eq(monthlyStudentEntries.monthlyEntryId,id),inArray(monthlyStudentEntries.studentId,b)));}
      return id;
     });
     await audit(oid,user.id,x.submit?'MONTHLY_ENTRY_SUBMITTED':'MONTHLY_ENTRY_SAVED','monthly_entry',entryId,{month:x.month,classId:x.classId,subjectId:x.subjectId});
@@ -635,8 +682,8 @@ export async function POST(req:Request){try{
       const current=await tx.select({studentId:subjectStudents.studentId}).from(subjectStudents).where(and(eq(subjectStudents.organizationId,oid),eq(subjectStudents.classId,x.classId),eq(subjectStudents.subjectId,x.subjectId)));
       const wanted=new Set(ids);
       for(const id of ids)if(!current.some((r:{studentId:string})=>r.studentId===id))await tx.insert(subjectStudents).values({organizationId:oid,classId:x.classId,subjectId:x.subjectId,studentId:id}).onConflictDoNothing();
-      const stale=current.filter((r:{studentId:string})=>!wanted.has(r.studentId)).map((r:{studentId:string})=>r.studentId);
-      if(stale.length)await tx.delete(subjectStudents).where(and(eq(subjectStudents.organizationId,oid),eq(subjectStudents.classId,x.classId),eq(subjectStudents.subjectId,x.subjectId),inArray(subjectStudents.studentId,stale)));
+      const stale: string[] = current.filter((r:{studentId:string})=>!wanted.has(r.studentId)).map((r:{studentId:string})=>r.studentId);
+      if(stale.length){for(const b of chunk(stale,60))await tx.delete(subjectStudents).where(and(eq(subjectStudents.organizationId,oid),eq(subjectStudents.classId,x.classId),eq(subjectStudents.subjectId,x.subjectId),inArray(subjectStudents.studentId,b)));}
     });
     await audit(oid,user.id,'SUBJECT_ROSTER_SAVED','subject_roster',`${x.classId}|${x.subjectId}`,{classId:x.classId,subjectId:x.subjectId,count:ids.length});
     return Response.json({ok:true,count:ids.length,isDefault:ids.length===0});
@@ -702,15 +749,19 @@ export async function POST(req:Request){try{
   const loadClub=async(clubId:string)=>{const [club]=await db.select().from(clubs).where(and(eq(clubs.id,clubId),eq(clubs.organizationId,oid))).limit(1);if(!club)throw new AppError('Club not found.',404);return club;};
   const canManageClub=async(clubId:string)=>{if(user.role==='ADMIN')return true;if(!teacher)return false;return (await db.select({id:clubTeachers.id}).from(clubTeachers).where(and(eq(clubTeachers.clubId,clubId),eq(clubTeachers.teacherId,teacher.id))).limit(1)).length>0;};
   const loadActivity=async(id:string)=>{const [activity]=await db.select().from(clubActivities).where(and(eq(clubActivities.id,id),eq(clubActivities.organizationId,oid))).limit(1);if(!activity)throw new AppError('Activity not found.',404);return activity;};
-  const verifyRows=async(ids:string[],table:typeof teachers|typeof students,label:string)=>{if(!ids.length)return;const rows=await db.select({id:table.id}).from(table).where(and(eq(table.organizationId,oid),inArray(table.id,ids)));if(new Set(rows.map(r=>r.id)).size!==new Set(ids).size)throw new AppError(`One or more ${label} are not part of this school.`);};
+  const verifyRows=async(ids:string[],table:typeof teachers|typeof students,label:string)=>{if(!ids.length)return;const batches=await Promise.all(chunk(ids,60).map(b=>db.select({id:table.id}).from(table).where(and(eq(table.organizationId,oid),inArray(table.id,b)))));const rows=batches.flat();if(new Set(rows.map(r=>r.id)).size!==new Set(ids).size)throw new AppError(`One or more ${label} are not part of this school.`);};
   const verifyYear=async(yearId:string|null|undefined)=>{if(!yearId)return;const [y]=await db.select({id:academicYears.id}).from(academicYears).where(and(eq(academicYears.id,yearId),eq(academicYears.organizationId,oid))).limit(1);if(!y)throw new AppError('Academic year not found.',404);};
   // §one-club rule: a child belongs to exactly one club. Run after the inserts above so a
   // mid-way failure (D1 cannot roll back) never drops a child from their previous club
   // without landing them in the new one.
   const leaveOtherClubs=async(tx:any,clubId:string,studentIds:string[])=>{
    if(!studentIds.length)return;
-   const others=await tx.select({id:clubMembers.id}).from(clubMembers).where(and(eq(clubMembers.organizationId,oid),inArray(clubMembers.studentId,studentIds),ne(clubMembers.clubId,clubId)));
-   if(others.length)await tx.delete(clubMembers).where(inArray(clubMembers.id,others.map((r:{id:string})=>r.id)));
+   const otherBatches=await Promise.all(chunk(studentIds,60).map(b=>tx.select({id:clubMembers.id}).from(clubMembers).where(and(eq(clubMembers.organizationId,oid),inArray(clubMembers.studentId,b),ne(clubMembers.clubId,clubId)))));
+   const others=otherBatches.flat();
+   if(others.length){
+     const otherIds=others.map((r:{id:string})=>r.id);
+     for(const b of chunk(otherIds,60))await tx.delete(clubMembers).where(inArray(clubMembers.id,b));
+   }
   };
   if(action==='createClub'){
    if(user.role!=='ADMIN')throw new AppError('Only administrators can create clubs.',403);
@@ -745,7 +796,7 @@ export async function POST(req:Request){try{
      // D1 cannot roll back: write the wanted links first (upserting existing ones), then drop only
      // the ones no longer wanted, so a mid-way failure never empties the club.
      if(x.teacherIds){const wanted=[...new Set(x.teacherIds)];for(let i=0;i<wanted.length;i++)await tx.insert(clubTeachers).values({organizationId:oid,clubId:x.id,teacherId:wanted[i],role:i===0?'LEAD':'MEMBER'}).onConflictDoUpdate({target:[clubTeachers.clubId,clubTeachers.teacherId],set:{role:i===0?'LEAD':'MEMBER'}});const keep=new Set(wanted);const current=await tx.select({teacherId:clubTeachers.teacherId}).from(clubTeachers).where(eq(clubTeachers.clubId,x.id));const stale=current.map((r:{teacherId:string})=>r.teacherId).filter((id:string)=>!keep.has(id));if(stale.length)await tx.delete(clubTeachers).where(and(eq(clubTeachers.clubId,x.id),inArray(clubTeachers.teacherId,stale)));}
-     if(x.studentIds){const wanted=[...new Set(x.studentIds)];for(const id of wanted)await tx.insert(clubMembers).values({organizationId:oid,clubId:x.id,studentId:id}).onConflictDoNothing();await leaveOtherClubs(tx,x.id,wanted);const keep=new Set(wanted);const current=await tx.select({studentId:clubMembers.studentId}).from(clubMembers).where(eq(clubMembers.clubId,x.id));const stale=current.map((r:{studentId:string})=>r.studentId).filter((id:string)=>!keep.has(id));if(stale.length)await tx.delete(clubMembers).where(and(eq(clubMembers.clubId,x.id),inArray(clubMembers.studentId,stale)));}
+     if(x.studentIds){const wanted=[...new Set(x.studentIds)];for(const id of wanted)await tx.insert(clubMembers).values({organizationId:oid,clubId:x.id,studentId:id}).onConflictDoNothing();await leaveOtherClubs(tx,x.id,wanted);const keep=new Set(wanted);const current=await tx.select({studentId:clubMembers.studentId}).from(clubMembers).where(eq(clubMembers.clubId,x.id));const stale: string[] = current.map((r:{studentId:string})=>r.studentId).filter((id:string)=>!keep.has(id));if(stale.length){for(const b of chunk(stale,60))await tx.delete(clubMembers).where(and(eq(clubMembers.clubId,x.id),inArray(clubMembers.studentId,b)));}}
    });
    await audit(oid,user.id,'CLUB_UPDATED','club',x.id,{name:x.name,active:x.active});
    return Response.json({ok:true});
@@ -762,8 +813,8 @@ export async function POST(req:Request){try{
     await leaveOtherClubs(tx,club.id,ids);
     const keep=new Set(ids);
     const current=await tx.select({studentId:clubMembers.studentId}).from(clubMembers).where(eq(clubMembers.clubId,club.id));
-    const stale=current.map((r:{studentId:string})=>r.studentId).filter((id:string)=>!keep.has(id));
-    if(stale.length)await tx.delete(clubMembers).where(and(eq(clubMembers.clubId,club.id),inArray(clubMembers.studentId,stale)));
+    const stale: string[] = current.map((r:{studentId:string})=>r.studentId).filter((id:string)=>!keep.has(id));
+    if(stale.length){for(const b of chunk(stale,60))await tx.delete(clubMembers).where(and(eq(clubMembers.clubId,club.id),inArray(clubMembers.studentId,b)));}
    });
    await audit(oid,user.id,'CLUB_MEMBERS_UPDATED','club',club.id,{count:ids.length});
    return Response.json({ok:true,count:ids.length});
@@ -801,8 +852,10 @@ export async function POST(req:Request){try{
    const rowsToSave=x.records;
    if(rowsToSave){
     // Only the students in this record need name snapshots — never a capped org-wide scan.
-    const roster=await db.select({id:students.id,studentCode:students.studentId,studentName:students.fullName}).from(students).where(and(eq(students.organizationId,oid),inArray(students.id,rowsToSave.map(r=>r.studentId))));
-    const names=new Map(roster.map(r=>[r.id,{name:r.studentName,code:r.studentCode}]));
+    const uniqueStudentIds=[...new Set(rowsToSave.map(r=>r.studentId))];
+    const rosterBatches=await Promise.all(chunk(uniqueStudentIds,60).map(b=>db.select({id:students.id,studentCode:students.studentId,studentName:students.fullName}).from(students).where(and(eq(students.organizationId,oid),inArray(students.id,b)))));
+    const roster=rosterBatches.flat();
+    const names=new Map<string,{name:string;code:string}>(roster.map(r=>[r.id,{name:r.studentName,code:r.studentCode}]));
     await runTransaction(async tx=>{
      // D1 cannot roll back: upsert the wanted rows first, then delete only the ones removed from the form.
      for(const r of rowsToSave){
@@ -810,8 +863,8 @@ export async function POST(req:Request){try{
      }
      const wanted=new Set(rowsToSave.map(r=>r.studentId));
      const current=await tx.select({studentId:clubActivityRecords.studentId}).from(clubActivityRecords).where(eq(clubActivityRecords.clubActivityId,activityId));
-     const stale=current.map((r:{studentId:string})=>r.studentId).filter((sid:string)=>!wanted.has(sid));
-     if(stale.length)await tx.delete(clubActivityRecords).where(and(eq(clubActivityRecords.clubActivityId,activityId),inArray(clubActivityRecords.studentId,stale)));
+     const stale: string[] = current.map((r:{studentId:string})=>r.studentId).filter((sid:string)=>!wanted.has(sid));
+     if(stale.length){for(const b of chunk(stale,60))await tx.delete(clubActivityRecords).where(and(eq(clubActivityRecords.clubActivityId,activityId),inArray(clubActivityRecords.studentId,b)));}
     });
    }
    return Response.json({ok:true,id:activityId,status});
@@ -978,11 +1031,15 @@ export async function POST(req:Request){try{
     const [year]=await db.select().from(academicYears).where(and(eq(academicYears.id,x.academicYearId),eq(academicYears.organizationId,oid))).limit(1);
     if(!year)throw new AppError('Academic year not found.',404);
     const ids=[...new Set(x.studentIds)];
-    const roster=await db.select({id:students.id,fullName:students.fullName,studentId:students.studentId,status:students.status,classId:students.classId}).from(students).where(and(eq(students.organizationId,oid),inArray(students.id,ids)));
+    const rosterBatches=await Promise.all(chunk(ids,60).map(b=>db.select({id:students.id,fullName:students.fullName,studentId:students.studentId,status:students.status,classId:students.classId}).from(students).where(and(eq(students.organizationId,oid),inArray(students.id,b)))));
+    const roster=rosterBatches.flat();
     const skipped=roster.filter(s=>s.classId!==fromClass.id||s.status!=='ACTIVE').map(s=>s.fullName);
     const movable=roster.filter(s=>s.classId===fromClass.id&&s.status==='ACTIVE');
     if(!movable.length)throw new AppError(skipped.length?'None of those learners are active in this class.':'Select at least one learner.',400);
-    await db.update(students).set({classId:toClass.id,gradeId:toClass.gradeId,academicYearId:toClass.academicYearId,updatedAt:new Date()}).where(inArray(students.id,movable.map(s=>s.id)));
+    const movableIds=movable.map(s=>s.id);
+    for(const b of chunk(movableIds,60)){
+      await db.update(students).set({classId:toClass.id,gradeId:toClass.gradeId,academicYearId:toClass.academicYearId,updatedAt:new Date()}).where(inArray(students.id,b));
+    }
     await audit(oid,user.id,'STUDENTS_PROMOTED','class',toClass.id,{fromClass:fromClass.name,toClass:toClass.name,year:year.name,count:movable.length,learners:movable.map(s=>s.fullName).slice(0,50)});
     return Response.json({ok:true,moved:movable.length,skipped,fromClassName:fromClass.name,toClassName:toClass.name,year:year.name});
   }

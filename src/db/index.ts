@@ -1,5 +1,4 @@
-import { createClient } from '@libsql/client';
-import { drizzle as drizzleLibsql, type LibSQLDatabase } from 'drizzle-orm/libsql';
+import type { LibSQLDatabase } from 'drizzle-orm/libsql';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import * as schema from './schema';
 import fs from 'fs';
@@ -35,6 +34,10 @@ function createDbInstance() {
     }
   }
 
+  // Dynamic require prevents Webpack / OpenNext from tracing local libsql drivers into the Cloudflare Worker bundle
+  const nodeRequire = eval('require');
+  const { createClient } = nodeRequire('@libsql/client');
+  const { drizzle: drizzleLibsql } = nodeRequire('drizzle-orm/libsql');
   const client = createClient({
     url: rawUrl.startsWith('file:') || rawUrl.startsWith('http:') || rawUrl.startsWith('https:') || rawUrl.startsWith('libsql:')
       ? rawUrl
