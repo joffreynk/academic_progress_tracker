@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validLessonDate, dateMinus } from '../src/lib/security';
-import { summarize, groupReports, groupReportsByMonth, summarizeByMonth, resultTrend, calculateStudentTrends, buildNormalRecordDefaults, buildReportActivitySeries, summarizeClubs, type Observation } from '../src/lib/reporting';
+import { summarize, groupReports, groupReportsByMonth, summarizeByMonth, resultTrend, calculateStudentTrends, buildNormalRecordDefaults, buildReportActivitySeries, summarizeClubs, summarizeExtraClasses, type Observation } from '../src/lib/reporting';
 import { reviewTransition } from '../src/lib/review';
 import { normalizeTeacherAssignmentImportRow, buildStudentImportRows, buildTeacherImportRows, gradeNameForClass, academicYearFromFileName, canonicalSubjectName, subjectKey, subjectCodeFor, placeholderTeacherEmail, parseCsvTable, safeCsvCell } from '../src/lib/importing';
 import {
@@ -1085,4 +1085,27 @@ test('§192: summarizeClubs gives each child one short summary per club they bel
   assert.equal(allMonths.s1.find((c) => c.clubName === 'Robotics Club')?.activities, 2, 'an empty month window counts every activity');
   assert.equal(allMonths.s1.find((c) => c.clubName === 'Robotics Club')?.latest?.title, 'Debate practice', 'the latest activity wins by month, not by insertion order');
   assert.deepEqual(allMonths.s1.find((c) => c.clubName === 'Robotics Club')?.mix?.performance, { GOOD: 1, NEEDS_IMPROVEMENT: 1 }, 'the mix spans every month when the window is open');
+});
+
+test('§194: summarizeExtraClasses mirrors summarizeClubs exactly', () => {
+  const memberships = [
+    { studentId: 's1', clubName: 'Year 8 Catch-Up' },
+    { studentId: 's2', clubName: 'Year 8 Catch-Up' },
+  ];
+  const records = [
+    { studentId: 's1', clubName: 'Year 8 Catch-Up', activityId: 'a1', activityDate: '2026-09', title: 'Fractions clinic', performance: 'GOOD', comment: 'Much more confident', punctuality: 'ALWAYS_ON_TIME', participation: 'ACTIVE', conduct: 'GOOD' },
+    { studentId: 's1', clubName: 'Year 8 Catch-Up', activityId: 'a2', activityDate: '2026-10', title: 'Algebra catch-up', performance: 'NEEDS_IMPROVEMENT', comment: 'Keep practising', punctuality: 'OCCASIONALLY_LATE', participation: 'MODERATE', conduct: 'GOOD' },
+    { studentId: 's2', clubName: 'Year 8 Catch-Up', activityId: 'a1', activityDate: '2026-09', title: 'Fractions clinic', performance: 'EXCELLENT', comment: null, punctuality: 'ALWAYS_ON_TIME', participation: 'PASSIVE', conduct: 'EXCELLENT' },
+  ];
+  for (const months of [['2026-09'], ['2026-09', '2026-10'], []]) {
+    assert.deepEqual(
+      summarizeExtraClasses(memberships, records, months),
+      summarizeClubs(memberships, records, months),
+      `extra-class summaries must match club summaries for the window ${months.join(',') || 'all months'}`,
+    );
+  }
+  const onlySeptember = summarizeExtraClasses(memberships, records, ['2026-09']);
+  assert.equal(onlySeptember.s1[0].activities, 1, 'only in-window sessions are counted');
+  assert.equal(onlySeptember.s1[0].latest?.title, 'Fractions clinic');
+  assert.deepEqual(onlySeptember.s1[0].mix?.performance, { GOOD: 1 });
 });

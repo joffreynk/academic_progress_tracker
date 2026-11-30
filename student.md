@@ -18,31 +18,22 @@ All core workflows must work end-to-end with a real database and real authentica
 
 The application must be secure, multi-tenant, fast, responsive, maintainable, auditable, and deployable to Cloudflare.
 
+> **Current implementation note (30 November 2026):** Sections 1–192 are the original specification and are kept for historical context. The current recording path is the **monthly record** introduced in §193 — one record per class + subject + `YYYY-MM`; older dated-capture, 14-day-window, `daily_*` table and displayed-attendance language in those early sections is superseded. Where an early section conflicts with §§193–194 or `README.md`, the later section and the README are authoritative.
+
 ---
 
 # 1. PRODUCT OBJECTIVE
 
-The application replaces the school's manual monthly student follow-up process with a continuous digital recording system.
+The application replaces the school's manual monthly student follow-up process with a digital recording system whose only capture path is the **monthly record** (§193).
 
-Teachers do NOT manually create a long monthly report.
+1. A teacher logs in and sees their assigned class/subject combinations.
+2. The teacher opens the **Monthly Record** for a class, subject and `YYYY-MM`.
+3. The application loads that class's subject roster (or the whole class by default).
+4. The teacher enters `sessionsHeld` and **Content Covered**, then one punctuality category plus performance, participation, homework, conduct and an optional comment per student.
+5. The teacher can save a draft or submit the completed monthly record.
+6. The system stores one entry and one row per student, applies the shared review workflow, and calculates reports by student, subject, class and organization.
 
-Instead:
-
-1. A teacher logs in.
-2. The teacher sees their assigned class/subject combinations.
-3. The teacher chooses the class.
-4. The teacher chooses the subject assigned to that class.
-5. The teacher chooses the actual teaching/observation date.
-6. The application automatically loads the active students in that class.
-7. The teacher records one class report for that date/subject.
-8. The teacher can save a draft.
-9. The teacher can submit the completed class report.
-10. The system stores the lesson record and associated student records.
-11. The system accumulates daily data throughout the month.
-12. The system calculates monthly statistics.
-13. The system generates monthly reports by student, subject, class, and organization.
-
-The system is designed around **daily evidence in structured data**, while the monthly report is an automatically calculated output.
+Dated lesson rows from the old daily workflow remain readable and reviewable as legacy history, but no new dated rows are created. Clubs and extra classes are independent group dimensions whose evaluated sessions also appear on each child's report in conditional sections.
 
 ---
 
@@ -2323,14 +2314,7 @@ Student:
 
 David K.
 
-Tabs:
-
-* Overview
-* Daily Records
-* Monthly Reports
-* Attendance
-* Behaviour/Conduct
-* Academic History
+The current admin profile modal has an **Overview** tab with a punctuality tally, the merged lesson/monthly timeline, significant behaviour observations, and conditional **Clubs** then **Extra Classes** blocks. Each group block appears only when the child belongs to that kind of group, and each row's **Manage** button opens the matching roster editor. The older tab list below (Daily Records / Monthly Reports / Attendance / Behaviour / Academic History) is historical and no longer reflects the UI.
 
 Timeline:
 
@@ -3043,30 +3027,25 @@ Active
 
 ---
 
-## 3. ATTENDANCE
+## 3. TEACHER / SCHOOL COMMENT
 
-Present:
-19
-
-Late:
-2
-
-Absent:
-1
+Display significant observations recorded for the student in the selected period.
 
 ---
 
-*(2026-10 update — §193 v3: this section is removed from the report. Attendance is no longer displayed in any report, export or statistic; the punctuality section in §2 carries the whole attendance story through the seven selected categories. §49 remains an internal calculation only.)*
+## 4+. CLUBS & ACTIVITIES *(conditional)*
+
+When the student belongs to at least one club, add one line per club: name, activity count in the period, months covered, latest session and the four rating mixes. A membership with no activities still appears as `Member · no activities recorded in this period`.
 
 ---
 
-## 4. TEACHER / SCHOOL COMMENT
+## 5+. EXTRA CLASSES *(conditional)*
 
-Display significant observations based on actual daily records.
+When the student belongs to at least one extra class, add the same table immediately after clubs with an `EXTRA CLASS` column and session wording instead of activity wording. A membership with no sessions still appears as a membership.
 
 ---
 
-## 5. REPORT INFORMATION
+## REPORT INFORMATION
 
 Generated date
 
@@ -3077,6 +3056,8 @@ Calculation version
 Approval status
 
 Reviewer
+
+*The `+` marks dynamic numbering: with neither group type the comment is §3 and report information is §4; with only one group type the following section shifts by one; with both, both appear in the order above. Attendance counts are not displayed — §2's punctuality carries that story, and attendance remains an internal calculation only (§49).*
 
 ---
 
@@ -3184,9 +3165,9 @@ PDF/print layout must contain:
 * period
 * student/class information
 * academic table
-* conduct table
-* attendance
+* conduct table with punctuality
 * comments
+* conditional Clubs & activities and Extra classes tables when the child belongs to either group
 * approval information
 
 Use Unicode-safe text.
@@ -5052,7 +5033,7 @@ Tables (migration `0003`): `clubs`, `club_teachers` (role `MEMBER` | `LEAD`; the
 Roles:
 
 * **Admin** creates and edits clubs, assigns teachers and student members, archives clubs (soft delete, restorable from the edit form), records activities and reviews them. Archived clubs stay visible to admins.
-* **Teacher** only sees clubs they are assigned to (archived clubs are hidden), can record, edit and submit activities for those clubs, and cannot review activities, create or archive clubs, or edit rosters — roster editing is admin-only.
+* **Teacher** only sees clubs they are assigned to (archived clubs are hidden), can record, edit and submit activities for those clubs, and can re-roster their own club's members from **Manage members**. Reviewing activities, creating, editing and archiving clubs remain admin-only, and the teacher cannot touch another club's roster.
 * **Super admin** has no clubs screen or API access.
 
 Workflow (same state machine as §41, through `reviewTransition`):
@@ -5066,17 +5047,17 @@ API: `GET view=clubs` (organization-scoped, teacher-scoped for teachers) plus ac
 
 UI: `src/components/ClubsView.tsx`, nav entry **Clubs** for admin and teacher.
 
-Tests: `scripts/local-clubs-test.ts` (33 checks, needs `npm run dev`).
+Tests: `scripts/local-clubs-test.ts` (62 checks, needs `npm run dev`).
 
 ## F. Verification and migration status
 
-* `npx tsc --noEmit`, `npm run lint` (0 errors), `npm test` (business rules + password + pdf + monthly) and `npm run build` all pass.
-* Migration `0003` (club tables + `teachers.department` drop) is applied to the local SQLite database only, as is migration `0004` (monthly record tables and `settings.reportingCadence`, §193). The remote D1 database still runs the old schema until `npx wrangler d1 migrations apply student-academic-reporting-db --remote` is run before the next deploy — deploy code and migration together so production never sees a schema mismatch.
-* `.open-next/`, `.wrangler/`, logs and credential CSVs are ignored by Git; build with `npm run build` immediately before `wrangler deploy`.
+* `npm run typecheck` (`tsc --noEmit`), `npm run lint` (0 errors), `npm test` (business rules + password + pdf + monthly) and `npm run build` all pass.
+* Migrations `0003` (club tables + `teachers.department` drop) and `0004` (monthly record tables and `settings.reportingCadence`, §193) were verified as applied locally and remotely on 30 November 2026, along with `0000`–`0002` and `0005`–`0010`. Recheck with `node node_modules/wrangler/bin/wrangler.js d1 migrations list student-academic-reporting-db --remote` before deploying and apply anything missing — deploy code and migration together so production never sees a schema mismatch.
+* `.open-next/`, `.wrangler/`, logs and credential CSVs are ignored by Git; `npm run build` invokes the OpenNext Cloudflare CLI directly (with the webpack Next build configured in `open-next.config.ts`), and on this Windows host the deploy shell must set `$env:OPEN_NEXT_DEPLOY='true'` before `wrangler deploy`.
 
 # 193. MONTHLY RECORD ENTRY — MANAGEMENT'S MODEL (2026-10)
 
-Management replaced the daily per-lesson observation form with one **monthly record** per class + subject + academic month. Revised 2026-10 (monthly merge): the dated capture form is gone from the UI — the monthly record is the only recording path, `settings.reportingCadence` was dropped, the dated tables were renamed `daily_lessons` → `monthly_lessons` and `daily_student_records` → `monthly_student_records` (migration `0006`), the save action became `saveMonthlyRecord` and the legacy detail view became `view=monthlyLesson` — while all historical dated data remains readable and reviewable (legacy months keep reporting). Also revised 2026-10: attendance percentages were removed from the form — attendance/punctuality is now **one select per student** with seven categories, and (v3) attendance itself is no longer displayed anywhere in reports, exports or statistics — it remains an internal calculation only (§49); every report answers with the selected punctuality category instead.
+Management replaced the daily per-lesson observation form with one **monthly record** per class + subject + academic month. Revised 2026-10 (monthly merge): the dated capture form is gone from the UI — the monthly record is the only recording path, `settings.reportingCadence` was dropped, the dated tables were renamed `daily_lessons` → `monthly_lessons` and `daily_student_records` → `monthly_student_records` (migration `0006`), the save action became `saveMonthlyRecord` and the legacy detail view became `view=monthlyLesson` — while all historical dated data remains readable and reviewable (legacy months keep reporting). Also revised 2026-10: attendance percentages were removed from the form — attendance/punctuality is now **one select per student** with five current options (two retired categories remain readable and fold into their nearest label), and (v3) attendance itself is no longer displayed anywhere in reports, exports or statistics — it remains an internal calculation only (§49); every report answers with the selected punctuality category instead.
 
 ## A. Data model
 
@@ -5084,15 +5065,13 @@ Management replaced the daily per-lesson observation form with one **monthly rec
 * `monthlyStudentEntries` — one row per monthly entry + student: the `punctuality` category, four level fields and an optional comment. No percentage columns exist.
 * `settings.reportingCadence` was removed by migration `d1/migrations/0006_merge_daily_to_monthly.sql` (2026-10 merge) — there is no cadence switch anymore; `0004_dark_silver_fox.sql` added `monthly_entries`, `monthly_student_entries` and (since dropped) the cadence column.
 
-The per-student attendance/punctuality select has exactly seven options: `ALWAYS_ON_TIME | USUALLY_ON_TIME | OCCASIONALLY_LATE | FREQUENTLY_LATE | OCCASIONALLY_ABSENT | FREQUENTLY_ABSENT | ALWAYS_ABSENT` (displayed as **Always On Time / Usually On Time / Occasionally Late / Frequently Late / Occasionally Absent / Frequently Absent / Always Absent**). The category is what gets stored, and `punctualityCounts()` expands it into session counts for the reporting pipeline so the reports agree with the selection:
+The per-student punctuality select has five current options: `ALWAYS_ON_TIME | OCCASIONALLY_LATE | FREQUENTLY_LATE | FREQUENTLY_ABSENT | ALWAYS_ABSENT` (displayed as **On Time / Occasionally Late / Frequently Late / Often Absent / Absent**). Two retired keys (`USUALLY_ON_TIME`, `OCCASIONALLY_ABSENT`) remain readable on legacy rows and fold into **On Time** and **Often Absent** respectively, so they are never offered in a new form. The stored category is expanded by `punctualityCounts()` into session counts for the reporting pipeline, so reports agree with the selection:
 
-* **Always On Time** — every session present.
-* **Usually On Time** — about 5% of the sessions late (below §48's occasional band), i.e. on time most of the time.
+* **On Time** — every session present (legacy **Usually On Time** folds here).
 * **Occasionally Late** — at least one late session, late rate inside §48's `settings.punctualityOccasionallyMax` band.
 * **Frequently Late** — at least 30% of the sessions late and above the occasional band.
-* **Occasionally Absent** — about 15% of the sessions absent.
-* **Frequently Absent** — at least half of the sessions absent.
-* **Always Absent** — every session absent.
+* **Often Absent** — at least half of the sessions absent (legacy **Occasionally Absent** folds here).
+* **Absent** — every session absent.
 
 The raw category is carried on every expanded session (`Observation.punctuality` + `source: 'monthly'`), and `summarize()` reports the label of the dominant raw category as `punctualityResult` for monthly rows (`monthlyPunctualityResult()`), falling back to §48's late-rate derivation for legacy dated rows.
 
@@ -5127,7 +5106,7 @@ The content-covered text is stored once on the record; the per-student homework 
 
 ## D. UI
 
-* `src/components/MonthlyEntryView.tsx` — the **Monthly Record** page: month/class/subject selector, filing checklist (filed rows open the form; missing rows open a blank form), form with sessions and **Content Covered** header, roster table with one **Punctuality** select per student (seven categories, placeholder “— Choose —”, amber highlight while unchosen), **Manage students** (the club-style subject-group panel: search, checkboxes, **Use whole class**, **Save Group**; shown while the record is editable, next to the roster count that reads “N students” on the default and “N students · subject group” once a group is saved), **Fill all on time**, Save Draft / Submit / Delete (drafts and returned), returned banner with the review comment, closed-month banner.
+* `src/components/MonthlyEntryView.tsx` — the **Monthly Record** page: month/class/subject selector, filing checklist (filed rows open the form; missing rows open a blank form), form with sessions and **Content Covered** header, roster table with one **Punctuality** select per student (five current categories, two legacy keys readable but not offered, placeholder “— Choose —”, amber highlight while unchosen), **Manage students** (the club-style subject-group panel: search, checkboxes, **Use whole class**, **Save Group**; shown while the record is editable, next to the roster count that reads “N students” on the default and “N students · subject group” once a group is saved), **Fill all on time**, Save Draft / Submit / Delete (drafts and returned), returned banner with the review comment, closed-month banner.
 * `page.tsx` — after the 2026-10 merge the teacher nav always offers **Monthly Record** (the old **New Report** dated form and its `page === 'new'` view were removed), admins get a **Monthly Record** entry as well, reports history shows the month tag; the admin review drawer shows the selected punctuality category per student with the transition buttons and **Settings** has no cadence selector anymore. Legacy dated rows open read-only from the reports history (same drawer for admins with **Correct Date** and the transition buttons; teachers see the record plus **Delete Draft** while it is draft/returned) — the capture page, its confirm dialog and the `submit` modal type were deleted.
 
 ## E. Reports and exports
@@ -5139,7 +5118,45 @@ The content-covered text is stored once on the record; the per-student homework 
 
 ## F. Scripts, tests and migration status
 
-* `scripts/monthly.test.ts` — 11 unit tests (category → session counts total and §48 band agreement for all seven values, zod enum acceptance/rejection, weekday session dates, entry → observation round trip through `summarize()`, every category round-tripping into `punctualityResult`, frequently-absent handling, `groupReports`, `combineAttendanceCounts`, month/year validation). `npm test` runs rules + password + pdf + monthly; `scripts/pdf.test.ts` additionally asserts that each student report fits on exactly one page (organization name in header and footer, KPI strip, comparison, comments, signatures), that punctuality is present and attendance is gone, and that the ZIP contains one such PDF per student.
+* `scripts/monthly.test.ts` — 13 unit tests (category → session counts total and §48 band agreement for all seven values, zod enum acceptance/rejection, weekday session dates, entry → observation round trip through `summarize()`, every category round-tripping into `punctualityResult`, frequently-absent handling, `groupReports`, `combineAttendanceCounts`, month/year validation). `npm test` runs rules + password + pdf + monthly; `scripts/pdf.test.ts` additionally asserts that each student report fits on exactly one page (organization name in header and footer, KPI strip, comparison, comments, signatures), that punctuality is present and attendance is gone, and that the ZIP contains one such PDF per student.
 * `scripts/local-monthly-test.ts` — 36 end-to-end checks against `npm run dev` (no cadence flag after the merge, checklist, read-only approved record, punctuality validation, report merging, student timeline, draft/submit/409s, review round trip with note persistence, audit, delete).
-* `scripts/seed-monthly-demo.ts` — seeds a demo month (e.g. `2026-09`, deterministic punctuality categories) into the local database; `scripts/convert-legacy-lessons-to-monthly.ts` collapses historical legacy attendance into punctuality categories (≥50% absent → Frequently Absent, ≥12% absent → Occasionally Absent, ≥30% late → Frequently Late, any late → Occasionally Late, otherwise Always On Time; idempotent, skips months that already have an entry).
-* Migration `0004` plus `0005` (`club_activity_records`) and `0006` (the daily→monthly table rename, `saveMonthlyRecord` / `view=monthlyLesson` and the cadence drop) are applied to the local SQLite database only so far; apply them to the remote D1 database with `npx wrangler d1 migrations apply student-academic-reporting-db --remote` **before** deploying the build that expects them.
+* `scripts/seed-monthly-demo.ts` — seeds a demo month (e.g. `2026-09`, deterministic punctuality categories) into the local database; `scripts/convert-legacy-lessons-to-monthly.ts` collapses historical legacy attendance into punctuality categories (≥50% absent → Frequently Absent, ≥12% absent → retired Occasionally Absent which folds into Often Absent, ≥30% late → Frequently Late, any late → Occasionally Late, otherwise Always On Time; idempotent, skips months that already have an entry).
+* Migration `0004` plus `0005` (`club_activity_records`) and `0006` (the daily→monthly table rename, `saveMonthlyRecord` / `view=monthlyLesson` and the cadence drop) were verified as applied locally and remotely on 30 November 2026; recheck with `node node_modules/wrangler/bin/wrangler.js d1 migrations list student-academic-reporting-db --remote` and apply anything missing **before** deploying the build that expects it.
+
+# 194. EXTRA CLASSES — GROUP CONTROL (2026-11)
+
+Extra classes are the school's extra teaching groups — remedial, catch-up and enrichment — and they are controlled exactly like clubs: an administrator owns the group, its teachers and its roster; the attached teachers run the sessions and evaluate their members in the same four levels used by clubs and class evaluation; and those evaluations appear on each child's report in their own numbered section, just like clubs.
+
+## A. Model
+
+Tables (migration `0009`): `extra_classes` (name unique per school, description, optional academic year, `active`), `extra_class_teachers` (role `MEMBER` | `LEAD`; the first assigned teacher is the teacher in charge) and `extra_class_members` (unique per group + student, indexed by organization + student).
+
+Evaluation tables (migration `0010`): `extra_class_activities` (one month-dated session per group with title, description and the DRAFT → SUBMITTED → UNDER_REVIEW → APPROVED | RETURNED workflow columns) and `extra_class_activity_records` (one row per member with `punctuality`, `performance`, `participation`, `conduct` and `comment`, plus student name/code snapshots, unique per activity + student, indexed by organization + student). The levels are the same vocabularies as clubs and class evaluation (`src/lib/monthly.ts`); there is no numeric score — results are tallied as mixes at report time, exactly like clubs.
+
+One group per child: a student belongs to exactly one extra class. The move out of the previous group runs after the new membership is written (D1 cannot roll back), so a mid-way failure never drops a child from their old group without landing them in the new one — the same order the club roster uses. Clubs and extra classes stay independent dimensions: a child may hold one club **and** one extra class at the same time; the one-group rule applies inside each of them separately.
+
+## B. Roles
+
+* **Admin** creates and edits groups, assigns teachers and student members, and archives groups (soft delete, restorable from the edit form). Archived groups stay visible to admins and disappear from every teacher.
+* **Teacher** only sees the groups they are attached to (archived groups are hidden), and can re-roster their own group's members from **Manage members** and record/submit sessions for their own groups. Creating, editing and archiving are admin-only, and a group a teacher is not on cannot be read, re-rostered, recorded in or archived by them. A teacher cannot record in an archived group.
+* **Admin** records sessions too, and is the only role that can review them (`Start review` → `Approve` / `Return`, plus `Reopen` on an approved session). Returning or reopening requires a written reason.
+* **Super admin** has no extra-class screen or API access.
+
+## C. API
+
+`GET view=extraClasses` — organization-scoped for an admin (all groups, archived included, plus `teacherOptions` for the picker) and teacher-scoped for a teacher (attached, active groups only, plus `studentOptions` from their assigned classes and own rosters, and `otherMemberships` so the move warning still names a group they cannot see). It also returns `activities` (sessions newest first), `records` with name/code snapshots and the four levels + comment, and `recordsTruncated` / `recordsTotal` when the 5,000-row record cap is reached — the same shape as `view=clubs`.
+
+Actions: `createExtraClass`, `updateExtraClass` (both ADMIN-only), `updateExtraClassMembers` (admin, or an attached teacher for their own group) and `deleteEntity` with `type: 'extraClass'` (soft archive). Evaluation adds `saveExtraClassActivity` and `submitExtraClassActivity` (admin or an attached teacher, active groups only) and `reviewExtraClassActivity` (ADMIN-only), mirroring the club actions: a submitted session needs a record for every current member, all four levels chosen, and a comment when performance or conduct is *Needs improvement*; editing a returned session reopens it as a draft, and editing a submitted/approved session is refused with a 409. Teacher and student ids are validated against the tenant, duplicate names are rejected with a 409, and changes are audited: `EXTRA_CLASS_CREATED`, `EXTRA_CLASS_UPDATED`, `EXTRA_CLASS_MEMBERS_UPDATED`, `EXTRA_CLASS_DEACTIVATED`, `EXTRA_CLASS_ACTIVITY_CREATED/UPDATED/RESUBMITTED_DRAFT/SUBMITTED` plus the shared `REPORT_*` review events.
+
+`GET view=monthly` now returns `extraClasses: Record<studentId, StudentClubSummary[]>` alongside `clubs`. `summarizeExtraClasses()` in `src/lib/reporting.ts` delegates to `summarizeClubs()`, so each child's extra-class entries carry the same per-month activity counts, latest session and four rating mixes; `clubName` holds the extra-class name. As with clubs, the summaries are restricted to report students and period months, but are not filtered by group status or session review status, and archived groups still appear.
+
+## D. UI
+
+`src/components/ExtraClassesView.tsx`, nav entry **Extra Classes** for admin and teacher (right after **Clubs**). The admin form carries the group fields, the teacher checkboxes (first one is the teacher in charge) and the student picker that shows where each ticked child already sits (`in <group>`); ticking a child who already belongs elsewhere asks for confirmation before moving them. Each expanded group card shows its lead, teachers in charge and members in a two-column layout, and an active group adds **Manage members** for its teacher or for an administrator. The **Clubs** page header links to **Extra Classes**, and the student profile Overview tab lists the child's **Clubs** and then **Extra Classes** with **Manage** links that open the target group with its roster editor via `focusStudentId` / `onFocusHandled` on `ClubsView` and `ExtraClassesView`. Each block renders only when the child has a membership in that dimension, so both sections, one section, or neither can appear; no empty heading or fallback button is invented. `view=studentProfile` returns the linked `clubs` and `extraClasses: [{ id, name, active }]`, and both lists stay independent. Each card also has an **Activities** column with `Record Activity` (active groups) and the club-style workflow: a per-member table of four level selects + comment with `Fill all typical`, `Save Draft` / `Save & Submit`, the admin review buttons, an expandable read-back of saved member records, and a status badge. `ExtraClassesView` receives the school's `today` for the default activity month.
+
+On the report side, `src/app/page.tsx` stores the `extraClasses` map from `view=monthly` and passes it to `MonthlyOverview`, `downloadClassSummaryPdf` and `downloadClassReportsZip`; `src/app/MonthlyOverview.tsx` renders a separate, dynamically numbered **Extra classes** section after **Clubs & activities**, and `src/lib/reportPdf.ts` renders the same group table with an `EXTRA CLASS` column in the student PDF, class summary PDF and Class Reports ZIP.
+
+## E. Tests and migration status
+
+* `scripts/local-extra-classes-test.ts` — 51 end-to-end checks against a running `npm run dev`: create/update/archive, duplicate rejection, the one-group move, the admin/teacher split (a teacher sees only their group, cannot create, edit or archive, can re-roster their own group, cannot touch another group's roster and cannot re-roster an archived group), the full evaluation workflow (draft with the required-comment rule, submit, teacher cannot review or edit a submitted session, admin under-review → approve, records read back) the `view=monthly` report payload — including a covered child's report row carrying both the extra class and its saved session — and the student profile manage-link target. Report rendering is covered by unit tests: `summarizeExtraClasses` matches `summarizeClubs` exactly (`scripts/rules.test.ts`), and the student PDF, class ZIP and class summary carry their own extra-class sections (`scripts/pdf.test.ts`).
+* Migrations `0009` and `0010` were verified as applied to the local SQLite database, the local wrangler D1 and the remote D1 on 30 November 2026 (`node node_modules/wrangler/bin/wrangler.js d1 migrations list student-academic-reporting-db --remote` reported *No migrations to apply*). Recheck after each pull and apply anything missing with `node node_modules/wrangler/bin/wrangler.js d1 migrations apply student-academic-reporting-db --local|--remote` **before** deploying the build that expects it.

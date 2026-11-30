@@ -1,5 +1,7 @@
 # Plan: Store organization logos as files on Cloudflare R2
 
+> **Status: proposed, not implemented.** Logos are still stored as data URIs in `organizations.logo_url`. This document is a design note; line numbers and commands below are indicative and must be rechecked before any work starts.
+
 ## Current behaviour
 
 - `LogoField` (`src/app/page.tsx:113`) reads the chosen file with `readImageFile`
@@ -51,7 +53,7 @@ because the isolation lives in `organizations.logo_url`, not the key.
 ]
 ```
 
-Bucket creation (`npx wrangler r2 bucket create student-logos`) is a documented
+Bucket creation (`node node_modules/wrangler/bin/wrangler.js r2 bucket create student-logos`) is a documented
 deployment step — **run later, not part of this change**.
 
 ### 2. New `src/lib/logoStore.ts` — storage access
@@ -157,7 +159,7 @@ other super-admin actions at `src/app/api/app/route.ts:624`):
 - login → `POST /api/app {action:'migrateLogos'}` → print the report, exit
   non-zero if `failures.length > 0`.
 - Usage (documented, run later against the target environment):
-  `APP_URL=… SUPER_IDENTITY=… SUPER_PASSWORD=… npx tsx scripts/migrate-logos.ts`
+  `APP_URL=… SUPER_IDENTITY=… SUPER_PASSWORD=… node node_modules/tsx/dist/cli.mjs scripts/migrate-logos.ts`
 
 ### 9. Tests — `scripts/logo.test.ts` + wiring
 
@@ -171,7 +173,7 @@ Unit tests (node:test pattern, `scripts/password.test.ts`):
 - `logoUrlSchema` accepts `/api/logo/<64hex>.png`; still accepts legacy
   `data:image/…` (migration may not have run yet).
 
-Add to the `test` script chain in `package.json:10`.
+When implemented, add to the `npm test` script in `package.json`.
 
 **Integration** (`scripts/local-app-test.ts`, optional but cheap): after the
 existing settings round-trip, log in as admin, `POST /api/logo` with a tiny PNG
@@ -180,13 +182,13 @@ data URI, assert the returned path round-trips through `GET /api/logo/…` with
 
 ### 10. Docs
 
-- `README.md` §"Organization logo" (line 134): file upload now stores the image
-  in Cloudflare R2 (or `.data/uploads/` locally) and the DB keeps only
-  `/api/logo/<key>`; add the migration command.
+- `README.md` §"Organization logo": update the current data-URI explanation to
+  say file upload stores the image in Cloudflare R2 (or `.data/uploads/`
+  locally) and the DB keeps only `/api/logo/<key>`; add the migration command.
 - `deployment.md`: new "R2 bucket" section —
-  `npx wrangler r2 bucket create student-logos`, the `LOGOS` binding in
+  `node node_modules/wrangler/bin/wrangler.js r2 bucket create student-logos`, the `LOGOS` binding in
   `wrangler.jsonc`, that no public access/CORS is required, and the migration
-  step (`npx tsx scripts/migrate-logos.ts` against the deployed URL) to run
+  step (`node node_modules/tsx/dist/cli.mjs scripts/migrate-logos.ts` against the deployed URL) to run
   once after deploy.
 
 ## Explicitly unchanged
@@ -203,7 +205,7 @@ data URI, assert the returned path round-trips through `GET /api/logo/…` with
 ## Verification
 
 1. `npm run lint` && `npm run typecheck`
-2. `npm test` (includes the new `scripts/logo.test.ts`)
+2. `npm test` (add the proposed `scripts/logo.test.ts`; it does not exist yet)
 3. Manual, plain `next dev` (disk fallback):
    - Settings → upload a PNG ≤ 200 KB → confirm a file appears under
      `.data/uploads/logos/`, preview shows, **Save** → `logo_url` is
@@ -214,11 +216,14 @@ data URI, assert the returned path round-trips through `GET /api/logo/…` with
 4. `npm run wrangler:dev` (local Miniflare R2): repeat the upload once to
    confirm the binding path, `bucket.get` returns the object.
 5. Migration: seed/keep one org with a data-URI logo →
-   `npx tsx scripts/migrate-logos.ts` → row rewritten, image identical;
+   `node node_modules/tsx/dist/cli.mjs scripts/migrate-logos.ts` → row rewritten, image identical;
    re-run → `migrated: 0` (idempotent).
 
-## Not run now (deployment steps, documented only)
+## Deployment steps when this plan is implemented
 
-- `npx wrangler r2 bucket create student-logos`
-- `npm run wrangler:deploy` (user said: do not deploy)
+- `node node_modules/wrangler/bin/wrangler.js r2 bucket create student-logos`
+- Build with the current CLI chain (`npm run build` → OpenNext Cloudflare CLI →
+  `node node_modules/next/dist/bin/next build --webpack`), then deploy with
+  `$env:OPEN_NEXT_DEPLOY='true'` set in the shell before
+  `npm run wrangler:deploy` (or `node node_modules\wrangler\bin\wrangler.js deploy`).
 - One-time migration against the deployed environment

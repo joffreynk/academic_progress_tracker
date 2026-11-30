@@ -221,7 +221,86 @@ export const clubMembers = sqliteTable('club_members', {
   index('club_members_student_idx').on(t.organizationId, t.studentId),
 ]);
 
+// Extra classes – additional teaching groups (remedial, catch-up, enrichment) managed exactly
+// like clubs: an admin owns the group, assigned teachers run it, and a child belongs to one group.
+export const extraClasses = sqliteTable('extra_classes', {
+  id: id(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id),
+  name: text('name').notNull(),
+  description: text('description'),
+  academicYearId: text('academic_year_id').references(() => academicYears.id),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: stamp(),
+  updatedAt: updated(),
+}, t => [
+  uniqueIndex('extra_classes_org_name').on(t.organizationId, t.name),
+]);
+
+// Teachers attached to an extra class; role LEAD is the teacher in charge.
+export const extraClassTeachers = sqliteTable('extra_class_teachers', {
+  id: id(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id),
+  extraClassId: text('extra_class_id').notNull().references(() => extraClasses.id),
+  teacherId: text('teacher_id').notNull().references(() => teachers.id),
+  role: text('role').notNull().default('MEMBER'),
+  createdAt: stamp(),
+}, t => [
+  uniqueIndex('extra_class_teachers_unique').on(t.extraClassId, t.teacherId),
+]);
+
+export const extraClassMembers = sqliteTable('extra_class_members', {
+  id: id(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id),
+  extraClassId: text('extra_class_id').notNull().references(() => extraClasses.id),
+  studentId: text('student_id').notNull().references(() => students.id),
+  createdAt: stamp(),
+}, t => [
+  uniqueIndex('extra_class_members_unique').on(t.extraClassId, t.studentId),
+  index('extra_class_members_student_idx').on(t.organizationId, t.studentId),
+]);
+
 // §18-style workflow: DRAFT → SUBMITTED → UNDER_REVIEW → APPROVED | RETURNED
+// An extra class is evaluated exactly like a club: one month-dated session per group, one
+// rating row per member (punctuality, performance, participation, conduct, comment).
+export const extraClassActivities = sqliteTable('extra_class_activities', {
+  id: id(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id),
+  extraClassId: text('extra_class_id').notNull().references(() => extraClasses.id),
+  title: text('title').notNull(),
+  activityDate: text('activity_date').notNull(),
+  description: text('description').notNull().default(''),
+  status: text('status').notNull().default('DRAFT'),
+  createdBy: text('created_by').notNull().references(() => users.id),
+  createdAt: stamp(),
+  updatedAt: updated(),
+  submittedAt: integer('submitted_at', { mode: 'timestamp' }),
+  reviewedAt: integer('reviewed_at', { mode: 'timestamp' }),
+  reviewedBy: text('reviewed_by'),
+  reviewComment: text('review_comment'),
+}, t => [
+  index('extra_class_activities_status_idx').on(t.organizationId, t.status),
+  index('extra_class_activities_extra_class_idx').on(t.extraClassId),
+]);
+
+export const extraClassActivityRecords = sqliteTable('extra_class_activity_records', {
+  id: id(),
+  organizationId: text('organization_id').notNull().references(() => organizations.id),
+  extraClassActivityId: text('extra_class_activity_id').notNull().references(() => extraClassActivities.id, { onDelete: 'cascade' }),
+  studentId: text('student_id').notNull().references(() => students.id),
+  studentNameSnapshot: text('student_name_snapshot'),
+  studentCodeSnapshot: text('student_code_snapshot'),
+  punctuality: text('punctuality'),
+  performance: text('performance'),
+  participation: text('participation'),
+  conduct: text('conduct'),
+  comment: text('comment'),
+  createdAt: stamp(),
+  updatedAt: updated(),
+}, t => [
+  uniqueIndex('extra_class_activity_records_unique').on(t.extraClassActivityId, t.studentId),
+  index('extra_class_activity_records_student_idx').on(t.organizationId, t.studentId),
+]);
+
 export const clubActivities = sqliteTable('club_activities', {
   id: id(),
   organizationId: text('organization_id').notNull().references(() => organizations.id),

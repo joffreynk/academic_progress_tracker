@@ -1,12 +1,12 @@
 import { db } from '@/db';
-import { organizations, users, sessions, teachers, students, grades, classes, subjects, academicYears, terms, assignments, lessons, records, auditLogs, settings, monthClosures, monthlyRuleSnapshots, behaviourObservations, clubs, clubTeachers, clubMembers, clubActivities, clubActivityRecords, monthlyEntries, monthlyStudentEntries, subjectStudents } from '@/db/schema';
+import { organizations, users, sessions, teachers, students, grades, classes, subjects, academicYears, terms, assignments, lessons, records, auditLogs, settings, monthClosures, monthlyRuleSnapshots, behaviourObservations, clubs, clubTeachers, clubMembers, clubActivities, clubActivityRecords, extraClasses, extraClassTeachers, extraClassMembers, extraClassActivities, extraClassActivityRecords, monthlyEntries, monthlyStudentEntries, subjectStudents } from '@/db/schema';
 import { and, eq, desc, count, like, gte, lt, lte, inArray, or, sql, not, ne, exists } from 'drizzle-orm';
 import { hash } from 'bcryptjs';
 import { z } from 'zod';
 import { AppError, audit, checkOrigin, orgFor, requireUser, schoolToday, dateMinus, teacherFor, validLessonDate, reportDatePolicy, reportWindowLabel, MIN_REPORT_WINDOW_DAYS, MAX_REPORT_WINDOW_DAYS } from '@/lib/security';
 import { saveMonthlyRecord } from '@/lib/lessons';
 import { loadSubjectRoster } from '@/lib/roster';
-import { groupReports, groupReportsByMonth, summarize, summarizeClubs, type Observation, type StudentClubSummary } from '@/lib/reporting';
+import { groupReports, groupReportsByMonth, summarize, summarizeClubs, summarizeExtraClasses, type Observation, type StudentClubSummary } from '@/lib/reporting';
 import { resolvePeriod, monthStart, monthEnd, periodSlug, periodLabel, monthsBetween, MONTH_PATTERN } from '@/lib/period';
 import { reviewTransition } from '@/lib/review';
 import { normalizeTeacherAssignmentImportRow, canonicalSubjectName, gradeNameForClass, placeholderTeacherEmail, subjectCodeFor, subjectKey, usernameFromName } from '@/lib/importing';
@@ -138,7 +138,12 @@ export async function GET(req:Request){try{
       });
     const mergedTimeline=[...timeline,...monthlyTimeline].sort((a,b)=>String(b.lessonDate).localeCompare(String(a.lessonDate))).slice(0,100);
     const significant=await db.select({id:behaviourObservations.id,date:behaviourObservations.date,category:behaviourObservations.category,severity:behaviourObservations.severity,description:behaviourObservations.description,actionTaken:behaviourObservations.actionTaken,followUpRequired:behaviourObservations.followUpRequired}).from(behaviourObservations).where(and(eq(behaviourObservations.organizationId,org.id),eq(behaviourObservations.studentId,id))).orderBy(desc(behaviourObservations.date)).limit(100);
-    return Response.json({student,timeline:mergedTimeline,significant});
+    // The profile links straight into each roster, so return the child's groups here instead of
+    // making the modal fetch (and gate) a second view just to draw one link. Clubs and extra classes
+    // stay independent dimensions, so each gets its own list.
+    const studentClubs=await db.select({id:clubs.id,name:clubs.name,active:clubs.active}).from(clubMembers).innerJoin(clubs,eq(clubs.id,clubMembers.clubId)).where(and(eq(clubMembers.studentId,id),eq(clubs.organizationId,org.id))).orderBy(clubs.name);
+    const studentExtraClasses=await db.select({id:extraClasses.id,name:extraClasses.name,active:extraClasses.active}).from(extraClassMembers).innerJoin(extraClasses,eq(extraClasses.id,extraClassMembers.extraClassId)).where(and(eq(extraClassMembers.studentId,id),eq(extraClasses.organizationId,org.id))).orderBy(extraClasses.name);
+    return Response.json({student,timeline:mergedTimeline,significant,clubs:studentClubs,extraClasses:studentExtraClasses});
   }
   if(view==='reports'){
    const legacyMonth=url.searchParams.get('month');
@@ -280,7 +285,37 @@ const lessonRecords = await db.select({
         period.months
       );
     }
-    return Response.json({data,summaries:groupReports(data,rules),comparison:groupReportsByMonth(data,rules),rules,organization:org.name,period,closedMonths,clubs:clubsByStudent,coverage:{observations:data.length,lessonReports:new Set(data.map(r=>r.lessonId)).size,students:new Set(data.map(r=>r.studentId)).size}});
+    // §194: extra-class memberships and evaluation records ride along the same way, so each
+    // child's report carries the extra class they attend right next to the clubs they belong to.
+    let extraClassesByStudent:Record<string,StudentClubSummary[]>={};
+    if(reportStudentIds.length){
+      const memberBatches=await Promise.all(chunk(reportStudentIds,60).map(b=>db.select({studentId:extraClassMembers.studentId,groupId:extraClassMembers.extraClassId,groupName:extraClasses.name}).from(extraClassMembers).innerJoin(extraClasses,eq(extraClasses.id,extraClassMembers.extraClassId)).where(and(eq(extraClasses.organizationId,org.id),inArray(extraClassMembers.studentId,b)))));
+      const memberRows=memberBatches.flat();
+      if(memberRows.length>5000) throw new AppError('These students belong to more than 5,000 extra class memberships. Filter by class to narrow the report.',413);
+      const groupIds=[...new Set(memberRows.map(m=>m.groupId))];
+      let activityRows:{id:string;groupId:string;activityDate:string;title:string}[]=[];
+      // Same bounds as clubs: only what summarizeExtraClasses() would keep can be counted.
+      const dateFrom=period.from.slice(0,7);
+      const dateTo=period.to.slice(0,7)+'-99';
+      if(groupIds.length){ const actBatches=await Promise.all(chunk(groupIds,60).map(b=>db.select({id:extraClassActivities.id,groupId:extraClassActivities.extraClassId,activityDate:extraClassActivities.activityDate,title:extraClassActivities.title}).from(extraClassActivities).where(and(inArray(extraClassActivities.extraClassId,b),gte(extraClassActivities.activityDate,dateFrom),lte(extraClassActivities.activityDate,dateTo))))); activityRows=actBatches.flat();
+        if(activityRows.length>5000) throw new AppError('This period contains more than 5,000 extra class activities for these students. Shorten the date range to narrow the report.',413);
+      }
+      const groupNameById=new Map(memberRows.map(m=>[m.groupId,m.groupName]));
+      let recordRows:{studentId:string;groupId:string;activityId:string;activityDate:string;title:string;performance:string|null;comment:string|null;punctuality:string|null;participation:string|null;conduct:string|null}[]=[];
+      if(activityRows.length){
+        const actIds=activityRows.map(a=>a.id);
+        const stuSet=new Set(reportStudentIds);
+        const recBatches=await Promise.all(chunk(actIds,60).map(b=>db.select({studentId:extraClassActivityRecords.studentId,groupId:extraClassActivities.extraClassId,activityId:extraClassActivityRecords.extraClassActivityId,activityDate:extraClassActivities.activityDate,title:extraClassActivities.title,performance:extraClassActivityRecords.performance,comment:extraClassActivityRecords.comment,punctuality:extraClassActivityRecords.punctuality,participation:extraClassActivityRecords.participation,conduct:extraClassActivityRecords.conduct}).from(extraClassActivityRecords).innerJoin(extraClassActivities,eq(extraClassActivities.id,extraClassActivityRecords.extraClassActivityId)).where(and(inArray(extraClassActivityRecords.extraClassActivityId,b),gte(extraClassActivities.activityDate,dateFrom),lte(extraClassActivities.activityDate,dateTo)))));
+        recordRows=recBatches.flat().filter(r=>stuSet.has(r.studentId));
+        if(recordRows.length>5000) throw new AppError('This period contains more than 5,000 extra class activity records for these students. Shorten the date range to narrow the report.',413);
+      }
+      extraClassesByStudent=summarizeExtraClasses(
+        memberRows.map(m=>({studentId:m.studentId,clubName:m.groupName})),
+        recordRows.map(r=>({studentId:r.studentId,clubName:groupNameById.get(r.groupId)||'',activityId:r.activityId,activityDate:r.activityDate,title:r.title,performance:r.performance,comment:r.comment,punctuality:r.punctuality,participation:r.participation,conduct:r.conduct})),
+        period.months
+      );
+    }
+    return Response.json({data,summaries:groupReports(data,rules),comparison:groupReportsByMonth(data,rules),rules,organization:org.name,period,closedMonths,clubs:clubsByStudent,extraClasses:extraClassesByStudent,coverage:{observations:data.length,lessonReports:new Set(data.map(r=>r.lessonId)).size,students:new Set(data.map(r=>r.studentId)).size}});
   }
   if(view==='dataQuality'){
    if(user.role!=='ADMIN') throw new AppError('Access denied.',403);
@@ -476,6 +511,74 @@ const lessonRecords = await db.select({
    }
   }
    return Response.json({clubs:scoped,teachers:assignedTeachers,members,activities,records,recordsTruncated,recordsTotal,teacherOptions,studentOptions,otherMemberships,role:user.role});
+  }
+  // Extra classes are groups, not a workflow: an administrator owns every group and its roster,
+  // while a teacher only ever sees (and can only ever re-roster) the groups they are attached to.
+  if(view==='extraClasses'){
+   const allExtraClasses=await db.select().from(extraClasses).where(eq(extraClasses.organizationId,org.id)).orderBy(extraClasses.name);
+   const assigned=teacher?(await db.select({extraClassId:extraClassTeachers.extraClassId}).from(extraClassTeachers).where(eq(extraClassTeachers.teacherId,teacher.id))).map(r=>r.extraClassId):null;
+   const scoped=allExtraClasses.filter(c=>assigned?(assigned.includes(c.id)&&c.active):true);
+   const ids=scoped.map(c=>c.id);
+   let assignedTeachers:{extraClassId:string;teacherId:string;role:string;teacherName:string;active:boolean}[]=[];
+   let members:{extraClassId:string;studentId:string;studentName:string;studentCode:string;className:string|null}[]=[];
+   let activities:(typeof extraClassActivities.$inferSelect)[]=[];
+   let records:{id:string;extraClassActivityId:string;studentId:string;studentName:string;studentCode:string;punctuality:string|null;performance:string|null;participation:string|null;conduct:string|null;comment:string|null}[]=[];
+   // Same cap as the club screen: a truncated record list is announced, never silently trusted.
+   let recordsTruncated=false; let recordsTotal=0;
+   if(ids.length){
+    const idBatches=chunk(ids,60);
+    const [teacherBatches,memberBatches,activityBatches]=await Promise.all([
+      Promise.all(idBatches.map(b=>db.select({extraClassId:extraClassTeachers.extraClassId,teacherId:extraClassTeachers.teacherId,role:extraClassTeachers.role,teacherName:teachers.name,active:teachers.active}).from(extraClassTeachers).innerJoin(teachers,eq(teachers.id,extraClassTeachers.teacherId)).where(inArray(extraClassTeachers.extraClassId,b)).orderBy(teachers.name))),
+      Promise.all(idBatches.map(b=>db.select({extraClassId:extraClassMembers.extraClassId,studentId:extraClassMembers.studentId,studentName:students.fullName,studentCode:students.studentId,className:classes.name}).from(extraClassMembers).innerJoin(students,eq(students.id,extraClassMembers.studentId)).leftJoin(classes,eq(classes.id,students.classId)).where(inArray(extraClassMembers.extraClassId,b)).orderBy(students.fullName))),
+      Promise.all(idBatches.map(b=>db.select().from(extraClassActivities).where(inArray(extraClassActivities.extraClassId,b)).orderBy(desc(extraClassActivities.activityDate),desc(extraClassActivities.createdAt)))),
+    ]);
+    assignedTeachers=teacherBatches.flat();
+    members=memberBatches.flat();
+    activities=activityBatches.flat();
+    const activityIds=activities.map(a=>a.id);
+    if(activityIds.length){
+     const recBatches=await Promise.all(chunk(activityIds,60).map(b=>
+       db.select({id:extraClassActivityRecords.id,extraClassActivityId:extraClassActivityRecords.extraClassActivityId,studentId:extraClassActivityRecords.studentId,studentName:sql<string>`coalesce(${extraClassActivityRecords.studentNameSnapshot}, ${students.fullName})`,studentCode:sql<string>`coalesce(${extraClassActivityRecords.studentCodeSnapshot}, ${students.studentId})`,punctuality:extraClassActivityRecords.punctuality,performance:extraClassActivityRecords.performance,participation:extraClassActivityRecords.participation,conduct:extraClassActivityRecords.conduct,comment:extraClassActivityRecords.comment}).from(extraClassActivityRecords).innerJoin(students,eq(students.id,extraClassActivityRecords.studentId)).where(inArray(extraClassActivityRecords.extraClassActivityId,b)).orderBy(students.fullName)
+     ));
+     records=recBatches.flat();
+     if(records.length>5000){records=records.slice(0,5000);recordsTruncated=true;
+       const countBatches=await Promise.all(chunk(activityIds,60).map(b=>db.select({n:sql<number>`CAST(count(*) AS INTEGER)`}).from(extraClassActivityRecords).where(inArray(extraClassActivityRecords.extraClassActivityId,b))));
+       recordsTotal=countBatches.reduce((acc,[t])=>acc+(Number(t?.n)||0),0);
+     }else recordsTotal=records.length;
+    }
+   }
+   const teacherOptions=user.role==='ADMIN'?await db.select({id:teachers.id,name:teachers.name,active:teachers.active}).from(teachers).where(eq(teachers.organizationId,org.id)).orderBy(teachers.name):[];
+   // Same roster gate as clubs: a teacher only picks from the children they already reach —
+   // their assigned classes or their own extra-class groups — never the whole school.
+   let studentOptions:{id:string;studentId:string;fullName:string;classId:string;className:string|null}[]=[];
+   let otherMemberships:{studentId:string;extraClassId:string;extraClassName:string}[]=[];
+   if(user.role==='TEACHER'&&teacher){
+    const assignedClassIds=(await db.selectDistinct({id:assignments.classId}).from(assignments).where(myAssignment)).map(r=>r.id);
+    const myGroupIds=(await db.select({id:extraClassTeachers.extraClassId}).from(extraClassTeachers).where(eq(extraClassTeachers.teacherId,teacher.id))).map(r=>r.id);
+    const memberIds=myGroupIds.length?(await db.selectDistinct({id:extraClassMembers.studentId}).from(extraClassMembers).where(inArray(extraClassMembers.extraClassId,myGroupIds))).map(r=>r.id):[];
+    const studentMap=new Map<string,{id:string;studentId:string;fullName:string;classId:string;className:string|null}>();
+    if(assignedClassIds.length){
+     for(const batch of chunk(assignedClassIds,60)){
+      const rows=await db.select({id:students.id,studentId:students.studentId,fullName:students.fullName,classId:students.classId,className:classes.name}).from(students).leftJoin(classes,eq(classes.id,students.classId)).where(and(eq(students.organizationId,org.id),eq(students.status,'ACTIVE'),inArray(students.classId,batch)));
+      for(const r of rows)studentMap.set(r.id,r);
+     }
+    }
+    if(memberIds.length){
+     for(const batch of chunk(memberIds,60)){
+      const rows=await db.select({id:students.id,studentId:students.studentId,fullName:students.fullName,classId:students.classId,className:classes.name}).from(students).leftJoin(classes,eq(classes.id,students.classId)).where(and(eq(students.organizationId,org.id),eq(students.status,'ACTIVE'),inArray(students.id,batch)));
+      for(const r of rows)studentMap.set(r.id,r);
+     }
+    }
+    studentOptions=Array.from(studentMap.values()).sort((a,b)=>a.fullName.localeCompare(b.fullName)).slice(0,2000);
+    const optionIds=studentOptions.map(s=>s.id);
+    if(optionIds.length){
+     const omBatches=await Promise.all(chunk(optionIds,60).map(b=>
+      db.select({studentId:extraClassMembers.studentId,extraClassId:extraClassMembers.extraClassId,extraClassName:extraClasses.name}).from(extraClassMembers).innerJoin(extraClasses,eq(extraClasses.id,extraClassMembers.extraClassId)).where(and(eq(extraClasses.organizationId,org.id),inArray(extraClassMembers.studentId,b)))
+     ));
+     otherMemberships=omBatches.flat().slice(0,2001);
+    }
+   }
+   return Response.json({extraClasses:scoped,teachers:assignedTeachers,members,activities,records,recordsTruncated,recordsTotal,teacherOptions,studentOptions,otherMemberships,role:user.role});
   }
   // Academic profile behind the club follow-up report: the child's ratings across every subject,
   // returned as raw mixes plus the same headline results the main report uses, so the card can show
@@ -902,6 +1005,173 @@ export async function POST(req:Request){try{
    return Response.json({ok:true,status:transition.status});
   }
  }
+ // Extra classes reuse the club group model: an administrator owns every group and roster, and a
+ // teacher attached to a group may re-roster its members but never create or archive a group.
+ if(['createExtraClass','updateExtraClass','updateExtraClassMembers','saveExtraClassActivity','submitExtraClassActivity','reviewExtraClassActivity'].includes(action)){
+  if(!['ADMIN','TEACHER'].includes(user.role))throw new AppError('Extra class access denied.',403);
+  const org=await orgFor(user);const oid=org.id;const teacher=user.role==='TEACHER'?await teacherFor(user):null;
+  const loadExtraClass=async(extraClassId:string)=>{const [row]=await db.select().from(extraClasses).where(and(eq(extraClasses.id,extraClassId),eq(extraClasses.organizationId,oid))).limit(1);if(!row)throw new AppError('Extra class not found.',404);return row;};
+  const canManageExtraClass=async(extraClassId:string)=>{if(user.role==='ADMIN')return true;if(!teacher)return false;return (await db.select({id:extraClassTeachers.id}).from(extraClassTeachers).where(and(eq(extraClassTeachers.extraClassId,extraClassId),eq(extraClassTeachers.teacherId,teacher.id))).limit(1)).length>0;};
+  const loadExtraClassActivity=async(id:string)=>{const [activity]=await db.select().from(extraClassActivities).where(and(eq(extraClassActivities.id,id),eq(extraClassActivities.organizationId,oid))).limit(1);if(!activity)throw new AppError('Activity not found.',404);return activity;};
+  const verifyRows=async(ids:string[],table:typeof teachers|typeof students,label:string)=>{if(!ids.length)return;const batches=await Promise.all(chunk(ids,60).map(b=>db.select({id:table.id}).from(table).where(and(eq(table.organizationId,oid),inArray(table.id,b)))));const rows=batches.flat();if(new Set(rows.map(r=>r.id)).size!==new Set(ids).size)throw new AppError(`One or more ${label} are not part of this school.`);};
+  const verifyYear=async(yearId:string|null|undefined)=>{if(!yearId)return;const [y]=await db.select({id:academicYears.id}).from(academicYears).where(and(eq(academicYears.id,yearId),eq(academicYears.organizationId,oid))).limit(1);if(!y)throw new AppError('Academic year not found.',404);};
+  // §one-group rule: a child belongs to exactly one extra class. Run after the inserts so a
+  // mid-way failure (D1 cannot roll back) never drops a child from their previous group
+  // without landing them in the new one — the same order the club roster uses.
+  const leaveOtherExtraClasses=async(tx:any,extraClassId:string,studentIds:string[])=>{
+   if(!studentIds.length)return;
+   const otherBatches=await Promise.all(chunk(studentIds,60).map(b=>tx.select({id:extraClassMembers.id}).from(extraClassMembers).where(and(eq(extraClassMembers.organizationId,oid),inArray(extraClassMembers.studentId,b),ne(extraClassMembers.extraClassId,extraClassId)))));
+   const others=otherBatches.flat();
+   if(others.length){
+    const otherIds=others.map((r:{id:string})=>r.id);
+    for(const b of chunk(otherIds,60))await tx.delete(extraClassMembers).where(inArray(extraClassMembers.id,b));
+   }
+  };
+  if(action==='createExtraClass'){
+   if(user.role!=='ADMIN')throw new AppError('Only administrators can create extra classes.',403);
+   const x=z.object({name:z.string().trim().min(2).max(80),description:z.string().max(500).optional(),academicYearId:z.string().uuid().nullish(),teacherIds:z.array(z.string().uuid()).max(50).default([]),studentIds:z.array(z.string().uuid()).max(2000).default([])}).parse(raw.data);
+   const [dupe]=await db.select({id:extraClasses.id}).from(extraClasses).where(and(eq(extraClasses.organizationId,oid),eq(extraClasses.name,x.name))).limit(1);
+   if(dupe)throw new AppError('An extra class with that name already exists.');
+   await verifyYear(x.academicYearId);
+   await verifyRows(x.teacherIds,teachers,'teachers');await verifyRows(x.studentIds,students,'students');
+   const extraClass=await runTransaction(async tx=>{
+    const [c]=await tx.insert(extraClasses).values({organizationId:oid,name:x.name,description:x.description?.trim()||null,academicYearId:x.academicYearId||null}).returning();
+    const teacherIds=[...new Set(x.teacherIds)];
+    for(let i=0;i<teacherIds.length;i++)await tx.insert(extraClassTeachers).values({organizationId:oid,extraClassId:c.id,teacherId:teacherIds[i],role:i===0?'LEAD':'MEMBER'});
+    const studentIds=[...new Set(x.studentIds)];
+    for(const id of studentIds)await tx.insert(extraClassMembers).values({organizationId:oid,extraClassId:c.id,studentId:id});
+    await leaveOtherExtraClasses(tx,c.id,studentIds);
+    return c;
+   });
+   await audit(oid,user.id,'EXTRA_CLASS_CREATED','extra_class',extraClass.id,{name:extraClass.name});
+   return Response.json({ok:true,extraClass});
+  }
+  if(action==='updateExtraClass'){
+   if(user.role!=='ADMIN')throw new AppError('Only administrators can edit extra classes.',403);
+   const x=z.object({id:z.string().uuid(),name:z.string().trim().min(2).max(80),description:z.string().max(500).nullish(),academicYearId:z.string().uuid().nullish(),active:z.boolean(),teacherIds:z.array(z.string().uuid()).max(50).optional(),studentIds:z.array(z.string().uuid()).max(2000).optional()}).parse(raw.data);
+   await loadExtraClass(x.id);
+   const [dupe]=await db.select({id:extraClasses.id}).from(extraClasses).where(and(eq(extraClasses.organizationId,oid),eq(extraClasses.name,x.name))).limit(1);
+   if(dupe&&dupe.id!==x.id)throw new AppError('An extra class with that name already exists.');
+   await verifyYear(x.academicYearId);
+   if(x.teacherIds)await verifyRows(x.teacherIds,teachers,'teachers');
+   if(x.studentIds)await verifyRows(x.studentIds,students,'students');
+   await runTransaction(async tx=>{
+    await tx.update(extraClasses).set({name:x.name,description:x.description||null,academicYearId:x.academicYearId||null,active:x.active,updatedAt:new Date()}).where(and(eq(extraClasses.id,x.id),eq(extraClasses.organizationId,oid)));
+    // D1 cannot roll back: write the wanted links first (upserting existing ones), then drop only
+    // the ones no longer wanted, so a mid-way failure never empties the group.
+    if(x.teacherIds){const wanted=[...new Set(x.teacherIds)];for(let i=0;i<wanted.length;i++)await tx.insert(extraClassTeachers).values({organizationId:oid,extraClassId:x.id,teacherId:wanted[i],role:i===0?'LEAD':'MEMBER'}).onConflictDoUpdate({target:[extraClassTeachers.extraClassId,extraClassTeachers.teacherId],set:{role:i===0?'LEAD':'MEMBER'}});const keep=new Set(wanted);const current=await tx.select({teacherId:extraClassTeachers.teacherId}).from(extraClassTeachers).where(eq(extraClassTeachers.extraClassId,x.id));const stale=current.map((r:{teacherId:string})=>r.teacherId).filter((id:string)=>!keep.has(id));if(stale.length)await tx.delete(extraClassTeachers).where(and(eq(extraClassTeachers.extraClassId,x.id),inArray(extraClassTeachers.teacherId,stale)));}
+    if(x.studentIds){const wanted=[...new Set(x.studentIds)];for(const id of wanted)await tx.insert(extraClassMembers).values({organizationId:oid,extraClassId:x.id,studentId:id}).onConflictDoNothing();await leaveOtherExtraClasses(tx,x.id,wanted);const keep=new Set(wanted);const current=await tx.select({studentId:extraClassMembers.studentId}).from(extraClassMembers).where(eq(extraClassMembers.extraClassId,x.id));const stale:string[]=current.map((r:{studentId:string})=>r.studentId).filter((id:string)=>!keep.has(id));if(stale.length){for(const b of chunk(stale,60))await tx.delete(extraClassMembers).where(and(eq(extraClassMembers.extraClassId,x.id),inArray(extraClassMembers.studentId,b)));}}
+   });
+   await audit(oid,user.id,'EXTRA_CLASS_UPDATED','extra_class',x.id,{name:x.name,active:x.active});
+   return Response.json({ok:true});
+  }
+  if(action==='updateExtraClassMembers'){
+   const x=z.object({extraClassId:z.string().uuid(),studentIds:z.array(z.string().uuid()).max(2000)}).parse(raw.data);
+   const extraClass=await loadExtraClass(x.extraClassId);
+   if(!await canManageExtraClass(extraClass.id))throw new AppError('You can only manage members for your own extra classes.',403);
+   // Archiving cuts a teacher off from the group ("teachers lose access to it"), so the roster has
+   // to go with it — otherwise a stale screen could still rewrite a retired group. Administrators
+   // keep the full edit form, which writes through updateExtraClass and can also restore the group.
+   if(user.role!=='ADMIN'&&!extraClass.active)throw new AppError('This extra class is archived.',409);
+   await verifyRows(x.studentIds,students,'students');
+   const ids=[...new Set(x.studentIds)];
+   await runTransaction(async tx=>{
+    // Insert the wanted members first, then drop only the ones that left — never empty the group first.
+    for(const id of ids)await tx.insert(extraClassMembers).values({organizationId:oid,extraClassId:extraClass.id,studentId:id}).onConflictDoNothing();
+    await leaveOtherExtraClasses(tx,extraClass.id,ids);
+    const keep=new Set(ids);
+    const current=await tx.select({studentId:extraClassMembers.studentId}).from(extraClassMembers).where(eq(extraClassMembers.extraClassId,extraClass.id));
+    const stale:string[]=current.map((r:{studentId:string})=>r.studentId).filter((id:string)=>!keep.has(id));
+    if(stale.length){for(const b of chunk(stale,60))await tx.delete(extraClassMembers).where(and(eq(extraClassMembers.extraClassId,extraClass.id),inArray(extraClassMembers.studentId,b)));}
+   });
+   await audit(oid,user.id,'EXTRA_CLASS_MEMBERS_UPDATED','extra_class',extraClass.id,{count:ids.length});
+   return Response.json({ok:true,count:ids.length});
+  }
+  // §extra-class evaluation: identical to the club workflow — a month-dated session, one rating row
+  // per member, draft → submitted → approved/returned by an administrator.
+  if(action==='saveExtraClassActivity'){
+   const x=z.object({id:z.string().uuid().optional(),extraClassId:z.string().uuid(),title:z.string().trim().min(2).max(120),activityDate:z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])(?:-\d{2})?$/,'Activity month must look like 2026-10.'),description:z.string().max(2000).optional(),records:z.array(z.object({studentId:z.string().uuid(),punctuality:z.string().max(40).nullable().optional(),performance:z.string().max(40).nullable().optional(),participation:z.string().max(40).nullable().optional(),conduct:z.string().max(40).nullable().optional(),comment:z.string().max(1000).optional()})).max(2000).optional()}).parse(raw.data);
+   const extraClass=await loadExtraClass(x.extraClassId);
+   if(!await canManageExtraClass(extraClass.id))throw new AppError('You can only record activities for your own extra classes.',403);
+   if(extraClass.active===false)throw new AppError('This extra class is inactive.',409);
+   if(x.records){
+    const memberIds=new Set((await db.select({studentId:extraClassMembers.studentId}).from(extraClassMembers).where(eq(extraClassMembers.extraClassId,extraClass.id))).map(r=>r.studentId));
+    const seen=new Set<string>();
+    for(const r of x.records){
+     if(seen.has(r.studentId))throw new AppError('The same student appears twice in this record.',400);
+     seen.add(r.studentId);
+     if(!memberIds.has(r.studentId))throw new AppError('A student row does not belong to this extra class.',403);
+    }
+   }
+   let activityId='';
+   let status='DRAFT';
+   if(x.id){
+    const old=await loadExtraClassActivity(x.id);
+    if(old.extraClassId!==extraClass.id)throw new AppError('That activity belongs to another extra class.',409);
+    if(!['DRAFT','RETURNED'].includes(old.status))throw new AppError('Only draft or returned activities can be edited.',409);
+    const reopened=old.status==='RETURNED';
+    const changed=await db.update(extraClassActivities).set({title:x.title,activityDate:x.activityDate.slice(0,7),description:x.description?.trim()||'',updatedAt:new Date(),...(reopened?{status:'DRAFT',submittedAt:null,reviewComment:null,reviewedAt:null,reviewedBy:null}:{})}).where(and(eq(extraClassActivities.id,old.id),eq(extraClassActivities.status,old.status))).returning({id:extraClassActivities.id});
+    if(!changed.length)throw new AppError('This activity changed while you were editing it. Reload and try again.',409);
+    activityId=old.id;status=reopened?'DRAFT':old.status;
+    await audit(oid,user.id,reopened?'EXTRA_CLASS_ACTIVITY_RESUBMITTED_DRAFT':'EXTRA_CLASS_ACTIVITY_UPDATED','extra_class_activity',old.id);
+   }else{
+    const [created]=await db.insert(extraClassActivities).values({organizationId:oid,extraClassId:extraClass.id,title:x.title,activityDate:x.activityDate.slice(0,7),description:x.description?.trim()||'',status:'DRAFT',createdBy:user.id}).returning();
+    activityId=created.id;
+    await audit(oid,user.id,'EXTRA_CLASS_ACTIVITY_CREATED','extra_class_activity',created.id,{extraClassName:extraClass.name});
+   }
+   const rowsToSave=x.records;
+   if(rowsToSave){
+    // Only the students in this record need name snapshots — never a capped org-wide scan.
+    const uniqueStudentIds=[...new Set(rowsToSave.map(r=>r.studentId))];
+    const rosterBatches=await Promise.all(chunk(uniqueStudentIds,60).map(b=>db.select({id:students.id,studentCode:students.studentId,studentName:students.fullName}).from(students).where(and(eq(students.organizationId,oid),inArray(students.id,b)))));
+    const roster=rosterBatches.flat();
+    const names=new Map<string,{name:string;code:string}>(roster.map(r=>[r.id,{name:r.studentName,code:r.studentCode}]));
+    await runTransaction(async tx=>{
+     // D1 cannot roll back: upsert the wanted rows first, then delete only the ones removed from the form.
+     for(const r of rowsToSave){
+      await tx.insert(extraClassActivityRecords).values({organizationId:oid,extraClassActivityId:activityId,studentId:r.studentId,studentNameSnapshot:names.get(r.studentId)?.name||null,studentCodeSnapshot:names.get(r.studentId)?.code||null,punctuality:r.punctuality||null,performance:r.performance||null,participation:r.participation||null,conduct:r.conduct||null,comment:(r.comment||'').trim()||null}).onConflictDoUpdate({target:[extraClassActivityRecords.extraClassActivityId,extraClassActivityRecords.studentId],set:{studentNameSnapshot:names.get(r.studentId)?.name||null,studentCodeSnapshot:names.get(r.studentId)?.code||null,punctuality:r.punctuality||null,performance:r.performance||null,participation:r.participation||null,conduct:r.conduct||null,comment:(r.comment||'').trim()||null,updatedAt:new Date()}});
+     }
+     const wanted=new Set(rowsToSave.map(r=>r.studentId));
+     const current=await tx.select({studentId:extraClassActivityRecords.studentId}).from(extraClassActivityRecords).where(eq(extraClassActivityRecords.extraClassActivityId,activityId));
+     const stale:string[]=current.map((r:{studentId:string})=>r.studentId).filter((sid:string)=>!wanted.has(sid));
+     if(stale.length){for(const b of chunk(stale,60))await tx.delete(extraClassActivityRecords).where(and(eq(extraClassActivityRecords.extraClassActivityId,activityId),inArray(extraClassActivityRecords.studentId,b)));}
+    });
+   }
+   return Response.json({ok:true,id:activityId,status});
+  }
+  if(action==='submitExtraClassActivity'){
+   const x=z.object({id:z.string().uuid()}).parse(raw.data);
+   const activity=await loadExtraClassActivity(x.id);
+   if(!await canManageExtraClass(activity.extraClassId))throw new AppError('You can only submit activities for your own extra classes.',403);
+   if(!['DRAFT','RETURNED'].includes(activity.status))throw new AppError('Only draft or returned activities can be submitted.',409);
+   const memberIds=(await db.select({studentId:extraClassMembers.studentId}).from(extraClassMembers).where(eq(extraClassMembers.extraClassId,activity.extraClassId))).map(r=>r.studentId);
+   if(!memberIds.length)throw new AppError('Add extra class members before submitting an activity.',400);
+   // Same ceiling as the roster itself: a 300-row read could never satisfy a group over 300 members.
+   const rows=await db.select().from(extraClassActivityRecords).where(eq(extraClassActivityRecords.extraClassActivityId,activity.id)).limit(2100);
+   const memberSet=new Set(memberIds);
+   const byStudent=new Map(rows.filter(r=>memberSet.has(r.studentId)).map(r=>[r.studentId,r]));
+   if(byStudent.size<memberIds.length)throw new AppError('Every extra class member needs a record before submitting.',400);
+   for(const r of byStudent.values()){
+    if(!r.punctuality)throw new AppError('Choose punctuality for every member before submitting.',400);
+    if(!r.performance||!r.participation||!r.conduct)throw new AppError('Fill every level before submitting.',400);
+    if((r.performance==='NEEDS_IMPROVEMENT'||r.conduct==='NEEDS_IMPROVEMENT')&&!(r.comment||'').trim())throw new AppError('Add a comment when performance or conduct needs improvement.',400);
+   }
+   const updated=await db.update(extraClassActivities).set({status:'SUBMITTED',submittedAt:new Date(),reviewComment:null,reviewedAt:null,reviewedBy:null,updatedAt:new Date()}).where(and(eq(extraClassActivities.id,activity.id),eq(extraClassActivities.status,activity.status))).returning({id:extraClassActivities.id});
+   if(!updated.length)throw new AppError('This activity changed while you were editing it. Reload and try again.',409);
+   await audit(oid,user.id,'EXTRA_CLASS_ACTIVITY_SUBMITTED','extra_class_activity',activity.id,{previousStatus:activity.status});
+   return Response.json({ok:true,status:'SUBMITTED'});
+  }
+  if(action==='reviewExtraClassActivity'){
+   if(user.role!=='ADMIN')throw new AppError('Only administrators can review extra class activities.',403);
+   const x=z.object({id:z.string().uuid(),status:z.enum(['UNDER_REVIEW','APPROVED','RETURNED','SUBMITTED']),comment:z.string().max(1000).optional()}).parse(raw.data);
+   const old=await loadExtraClassActivity(x.id);
+   const transition=reviewTransition(old.status,x.status,x.comment);
+   const updated=await db.update(extraClassActivities).set({status:transition.status,reviewComment:x.comment?.trim()||null,reviewedAt:new Date(),reviewedBy:user.id,updatedAt:new Date()}).where(and(eq(extraClassActivities.id,old.id),eq(extraClassActivities.status,old.status))).returning({id:extraClassActivities.id});
+   if(!updated.length)throw new AppError('This activity changed while you were reviewing it. Reload and try again.',409);
+   await audit(oid,user.id,transition.auditAction,'extra_class_activity',old.id,{previousStatus:old.status,newStatus:transition.status,reason:x.comment});
+   return Response.json({ok:true,status:transition.status});
+  }
+ }
  if(user.role==='SUPER_ADMIN'){ 
   if(action==='organization'){
     const data=z.object({name:z.string().min(2),code:z.string().min(2).max(25),timezone:z.string().refine(isValidTimezone,'Timezone must be a valid IANA zone such as Africa/Bujumbura.'),domain:z.string().max(200).optional().nullable(),logoUrl:logoUrlSchema.optional().nullable(),id:z.string().optional(),active:z.boolean().optional()}).parse(raw.data);
@@ -1283,7 +1553,7 @@ if(displaced.length){await db.update(assignments).set({active:false,updatedAt:ne
   return Response.json({ok:true,...(reassignedFrom.length?{reassignedFrom}:{})});
 }
    if(action==='deleteEntity'){
-    const type=z.enum(['assignment','term','grade','class','subject','student','club']).parse(raw.type);
+    const type=z.enum(['assignment','term','grade','class','subject','student','club','extraClass']).parse(raw.type);
     const id=z.string().uuid().parse(raw.id);
     let metadata:Record<string,unknown>|undefined;
     let removed=false;
@@ -1301,6 +1571,8 @@ if(displaced.length){await db.update(assignments).set({active:false,updatedAt:ne
       removed=!!(await db.update(subjects).set({active:false,updatedAt:new Date()}).where(and(eq(subjects.id,id),eq(subjects.organizationId,oid))).returning({id:subjects.id})).length;
      } else if(type==='club'){
       removed=!!(await db.update(clubs).set({active:false,updatedAt:new Date()}).where(and(eq(clubs.id,id),eq(clubs.organizationId,oid))).returning({id:clubs.id})).length;
+     } else if(type==='extraClass'){
+      removed=!!(await db.update(extraClasses).set({active:false,updatedAt:new Date()}).where(and(eq(extraClasses.id,id),eq(extraClasses.organizationId,oid))).returning({id:extraClasses.id})).length;
      } else if(type==='term'){
       removed=!!(await db.update(terms).set({active:false}).where(and(eq(terms.id,id),eq(terms.organizationId,oid))).returning({id:terms.id})).length;
      } else if(type==='grade'){
@@ -1308,7 +1580,9 @@ if(displaced.length){await db.update(assignments).set({active:false,updatedAt:ne
      }
     // A row in another organization (or one that never existed) must not read as success.
     if(!removed)throw new AppError('Record not found.',404);
-    await audit(oid,user.id,`${type.toUpperCase()}_DEACTIVATED`,type,id,metadata);
+    // `extraClass` reads as EXTRACLASS under the generic pattern, so it keeps the same
+    // EXTRA_CLASS_* spelling the create and update actions log.
+    await audit(oid,user.id,type==='extraClass'?'EXTRA_CLASS_DEACTIVATED':`${type.toUpperCase()}_DEACTIVATED`,type,id,metadata);
     return Response.json({ok:true});
    }
  if(action==='review'){

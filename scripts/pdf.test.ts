@@ -575,3 +575,105 @@ test('pdf: class reports ZIP carries each child\'s clubs into their own PDF', as
   assert.equal(sawPlain, 1, 'the club-less member PDF must be in the archive');
 });
 
+/** Extra classes use the same summary shape as clubs — `clubName` carries the group name. */
+const extraClassSummary = {
+  clubName: 'Year 8 Catch-Up', activities: 2, months: ['2026-09'],
+  byMonth: [{ month: '2026-09', activities: 2, latest: { title: 'Fractions clinic', performance: 'GOOD', comment: 'Much more confident', punctuality: 'ALWAYS_ON_TIME', participation: 'ACTIVE', conduct: 'GOOD' } }],
+  latest: { title: 'Fractions clinic', month: '2026-09', performance: 'GOOD', comment: 'Much more confident' },
+  mix: { punctuality: { ALWAYS_ON_TIME: 2 }, performance: { GOOD: 2 }, participation: { ACTIVE: 2 }, conduct: { GOOD: 2 } },
+};
+
+test('pdf: student follow-up gives extra classes their own numbered section after clubs', async () => {
+  const period = buildPeriod('2026-08-31', '2026-09-30');
+  assert.ok(period, 'fixture period must parse');
+  const rows = fixture().slice(0, 8);
+  const { doc } = await buildStudentPdf({
+    school: 'Ecole Maarif',
+    period,
+    student: { id: 's1', name: 'Grace Mugisha', code: 'STU-003', className: 'Class 7A' },
+    subjects: groupReports(rows, RULES),
+    overall: summarize(rows, RULES),
+    raw: rows,
+    rules: RULES,
+    clubs: [{ clubName: 'Robotics Club', activities: 1, months: ['2026-09'], byMonth: [], latest: null, mix: { punctuality: {}, performance: {}, participation: {}, conduct: {} } }],
+    extraClasses: [extraClassSummary],
+  });
+
+  const text = pdfStrings(Buffer.from(doc.output('arraybuffer') as ArrayBuffer));
+  assert.equal(doc.getNumberOfPages(), 1, `the report must stay a single page, got ${doc.getNumberOfPages()}`);
+  assert.ok(/Clubs & activities/i.test(text), 'the clubs section must be present');
+  assert.ok(/Extra classes/i.test(text), 'the extra-class section must be present');
+  assert.ok(text.includes('EXTRA CLASS'), 'the extra-class table must label its own column');
+  assert.ok(text.includes('Year 8 Catch-Up') && text.includes('Fractions clinic') && text.includes('Much more confident'), 'the extra-class row must carry its name, latest session and comment');
+  assert.ok(text.includes('On Time') && text.includes('Active'), 'the extra-class row must carry the recorded ratings');
+  // Headings print in upper case; compare their positions case-insensitively.
+  assert.ok(text.search(/clubs & activities/i) < text.search(/extra classes/i), 'extra classes must be numbered after clubs');
+  assert.ok(text.includes('Class teacher signature') && text.includes('Page 1 of 1'), 'the signature block and footer must survive both sections');
+
+  const withoutExtraClasses = await buildStudentPdf({
+    school: 'Ecole Maarif',
+    period,
+    student: { id: 's1', name: 'Grace Mugisha', code: 'STU-003', className: 'Class 7A' },
+    subjects: groupReports(rows, RULES),
+    overall: summarize(rows, RULES),
+    raw: rows,
+    rules: RULES,
+  });
+  const plain = pdfStrings(Buffer.from(withoutExtraClasses.doc.output('arraybuffer') as ArrayBuffer));
+  assert.ok(!/Extra classes/i.test(plain), 'no extra-class section is invented when the child attends none');
+});
+
+test('pdf: class reports ZIP carries each child\'s extra classes into their own PDF', async () => {
+  const period = buildPeriod('2026-08-31', '2026-09-30');
+  assert.ok(period, 'fixture period must parse');
+  const rows = [...fixture(), ...fixture().map((r) => ({ ...r, studentId: 's2', studentName: 'Ali Nkurunziza', studentCode: 'STU-004' }))];
+  const { bytes } = await buildClassReportsZip({
+    school: 'Ecole Maarif',
+    period,
+    summaries: groupReports(rows, RULES),
+    data: rows,
+    rules: RULES,
+    extraClasses: { s1: [extraClassSummary], s2: [] },
+  });
+
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(bytes);
+  const files = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+  let sawExtra = 0;
+  let sawPlain = 0;
+  for (const name of files) {
+    const text = pdfStrings(await zip.files[name].async('nodebuffer'));
+    if (name.includes('Grace_Mugisha')) {
+      assert.ok(text.includes('Year 8 Catch-Up') && text.includes('EXTRA CLASS'), `the ZIP member for Grace must carry her extra class, got: ${name}`);
+      sawExtra += 1;
+    } else {
+      assert.ok(!/Extra classes/i.test(text), `a child with no extra class must not get that section, got: ${name}`);
+      sawPlain += 1;
+    }
+  }
+  assert.equal(sawExtra, 1, 'the extra-class member PDF must be in the archive');
+  assert.equal(sawPlain, 1, 'the extra-class-less member PDF must be in the archive');
+});
+
+test('pdf: class summary gives clubs and extra classes separate numbered tables', async () => {
+  const period = buildPeriod('2026-08-31', '2026-09-30');
+  assert.ok(period, 'fixture period must parse');
+  const rows = fixture();
+  const { doc } = await buildClassSummaryPdf({
+    school: 'Ecole Maarif',
+    period,
+    summaries: groupReports(rows, RULES),
+    comparison: groupReportsByMonth(rows, RULES),
+    rules: RULES,
+    clubs: { s1: [{ clubName: 'Robotics Club', activities: 1, months: ['2026-09'], byMonth: [], latest: null, mix: { punctuality: {}, performance: {}, participation: {}, conduct: {} } }] },
+    extraClasses: { s1: [extraClassSummary] },
+  });
+
+  const text = pdfStrings(Buffer.from(doc.output('arraybuffer') as ArrayBuffer));
+  assert.ok(/Clubs & activities/i.test(text), 'the class summary must keep the clubs table');
+  assert.ok(/Extra classes/i.test(text), 'the class summary must add an extra-class table');
+  assert.ok(text.includes('EXTRA CLASS') && text.includes('Year 8 Catch-Up'), 'the extra-class table must label its column and list the group');
+  // Headings print in upper case; compare their positions case-insensitively.
+  assert.ok(text.search(/clubs & activities/i) < text.search(/extra classes/i), 'extra classes must follow clubs in the summary');
+});
+

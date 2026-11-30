@@ -577,9 +577,10 @@ export async function buildStudentPdf(input: {
   subjects: Summary[]; overall: ReturnType<typeof import('@/lib/reporting').summarize>;
   comparable?: SubjectComparison[]; overallMonths?: SubjectMonthSummary[]; raw?: Observation[]; rules: Rules;
   clubs?: StudentClubSummary[];
+  extraClasses?: StudentClubSummary[];
   logoDataUrl?: string | null;
 }): Promise<{ doc: Doc; filename: string }> {
-  const { school, period, closedMonths = [], student, subjects, overall, comparable = [], overallMonths = [], raw = [], clubs = [], logoDataUrl = null } = input;
+  const { school, period, closedMonths = [], student, subjects, overall, comparable = [], overallMonths = [], raw = [], clubs = [], extraClasses = [], logoDataUrl = null } = input;
   const months = period.months;
   const doc = await newDoc();
   const w = new PdfWriter(doc);
@@ -665,44 +666,46 @@ export async function buildStudentPdf(input: {
     }
   }
 
-  if (clubs.length) {
-    const clubFont = 6.5;
-    const clubPad = 2.5;
-    // One column per recorded criterion — the same five punctuality labels the KPI card uses,
-    // plus performance / participation / conduct, and the written comment.
-    const clubWidths = fitWidths(w.content, [84, 64, 40, 84, 58, 52, 46, 44, 50]);
-    const clubHead = ['CLUB', 'MONTH', 'ACTIV.', 'LATEST ACTIVITY', 'PUNCTUALITY', 'PERFORMANCE', 'PARTIC.', 'CONDUCT', 'COMMENT'];
-    const rating = (v: string | null | undefined, width: number) => (v ? w.clip(pretty(v), clubFont, width - clubPad * 2, 2) : '—');
-    const punct = (v: string | null | undefined, width: number) => (v ? w.clip(punctualityLabels[v as keyof typeof punctualityLabels] ?? pretty(v), clubFont, width - clubPad * 2, 2) : '—');
-    const clubRows: string[][] = [];
-    for (const club of clubs) {
+  // Clubs and extra classes render as the same table under their own heading: one row per
+  // recorded month of each group the child belongs to, with the rating mix of that month.
+  const groupSection = (groups: StudentClubSummary[], column: string, title: string) => {
+    const groupFont = 6.5;
+    const groupPad = 2.5;
+    const groupWidths = fitWidths(w.content, [84, 64, 40, 84, 58, 52, 46, 44, 50]);
+    const groupHead = [column, 'MONTH', 'ACTIV.', 'LATEST ACTIVITY', 'PUNCTUALITY', 'PERFORMANCE', 'PARTIC.', 'CONDUCT', 'COMMENT'];
+    const rating = (v: string | null | undefined, width: number) => (v ? w.clip(pretty(v), groupFont, width - groupPad * 2, 2) : '—');
+    const punct = (v: string | null | undefined, width: number) => (v ? w.clip(punctualityLabels[v as keyof typeof punctualityLabels] ?? pretty(v), groupFont, width - groupPad * 2, 2) : '—');
+    const groupRows: string[][] = [];
+    for (const group of groups) {
       // One row per month in the selected period; fall back to the flat months list for older payloads.
-      const byMonth = club.byMonth?.length
-        ? club.byMonth
-        : club.months.map((m) => ({ month: m, activities: club.activities, latest: club.latest && club.latest.month === m ? { title: club.latest.title, performance: club.latest.performance, comment: club.latest.comment, punctuality: club.latest.punctuality ?? null, participation: club.latest.participation ?? null, conduct: club.latest.conduct ?? null } : null }));
+      const byMonth = group.byMonth?.length
+        ? group.byMonth
+        : group.months.map((m) => ({ month: m, activities: group.activities, latest: group.latest && group.latest.month === m ? { title: group.latest.title, performance: group.latest.performance, comment: group.latest.comment, punctuality: group.latest.punctuality ?? null, participation: group.latest.participation ?? null, conduct: group.latest.conduct ?? null } : null }));
       if (!byMonth.length) {
-        clubRows.push([w.clip(club.clubName, clubFont, clubWidths[0] - clubPad * 2, 2), '—', '0', 'Member · no activities in this period', '—', '—', '—', '—', '—']);
+        groupRows.push([w.clip(group.clubName, groupFont, groupWidths[0] - groupPad * 2, 2), '—', '0', 'Member · no activities in this period', '—', '—', '—', '—', '—']);
         continue;
       }
       for (const m of byMonth) {
-        clubRows.push([
-          w.clip(club.clubName, clubFont, clubWidths[0] - clubPad * 2, 2),
-          w.clip(monthLabel(m.month), clubFont, clubWidths[1] - clubPad * 2, 1),
+        groupRows.push([
+          w.clip(group.clubName, groupFont, groupWidths[0] - groupPad * 2, 2),
+          w.clip(monthLabel(m.month), groupFont, groupWidths[1] - groupPad * 2, 1),
           `${m.activities}`,
-          w.clip(m.latest?.title || '—', clubFont, clubWidths[3] - clubPad * 2, 2),
-          punct(m.latest?.punctuality, clubWidths[4]),
-          rating(m.latest?.performance, clubWidths[5]),
-          rating(m.latest?.participation, clubWidths[6]),
-          rating(m.latest?.conduct, clubWidths[7]),
-          w.clip(m.latest?.comment || '—', clubFont, clubWidths[8] - clubPad * 2, 2),
+          w.clip(m.latest?.title || '—', groupFont, groupWidths[3] - groupPad * 2, 2),
+          punct(m.latest?.punctuality, groupWidths[4]),
+          rating(m.latest?.performance, groupWidths[5]),
+          rating(m.latest?.participation, groupWidths[6]),
+          rating(m.latest?.conduct, groupWidths[7]),
+          w.clip(m.latest?.comment || '—', groupFont, groupWidths[8] - groupPad * 2, 2),
         ]);
       }
     }
-    const clubEstimate = w.estimateTable(clubHead, clubRows, clubWidths, clubFont, clubPad, true) + 17 + 10;
-    w.need(clubEstimate);
-    w.sectionCompact(`${sectionNo++}. Clubs & activities`);
-    w.table(clubHead, clubRows, { fontSize: clubFont, widths: clubWidths, pad: clubPad });
-  }
+    const groupEstimate = w.estimateTable(groupHead, groupRows, groupWidths, groupFont, groupPad, true) + 17 + 10;
+    w.need(groupEstimate);
+    w.sectionCompact(`${sectionNo++}. ${title}`);
+    w.table(groupHead, groupRows, { fontSize: groupFont, widths: groupWidths, pad: groupPad });
+  };
+  if (clubs.length) groupSection(clubs, 'CLUB', 'Clubs & activities');
+  if (extraClasses.length) groupSection(extraClasses, 'EXTRA CLASS', 'Extra classes');
 
   if (months.length > 1 && comparable.length) {
     for (const c of comparable) {
@@ -730,9 +733,10 @@ export async function downloadStudentPdf(input: Parameters<typeof buildStudentPd
 export async function buildClassSummaryPdf(input: {
   school: string; period: Period; closedMonths?: string[]; summaries: Summary[]; comparison?: SubjectComparison[]; rules: Rules; fileTag?: string;
   clubs?: Record<string, StudentClubSummary[]>;
+  extraClasses?: Record<string, StudentClubSummary[]>;
   logoDataUrl?: string | null;
 }): Promise<{ doc: Doc; filename: string }> {
-  const { school, period, closedMonths = [], summaries, comparison = [], clubs = {}, logoDataUrl = null } = input;
+  const { school, period, closedMonths = [], summaries, comparison = [], clubs = {}, extraClasses = {}, logoDataUrl = null } = input;
   const months = period.months;
   const doc = await newDoc('landscape');
   const w = new PdfWriter(doc);
@@ -768,39 +772,41 @@ export async function buildClassSummaryPdf(input: {
       s.homeworkResult, pretty(s.conductResult), s.punctualityResult,
     ]), { fontSize: 6.5 });
 
-  // §192: one row per club in the cohort — members, how many actually recorded
-  // activities this period, the student-activity records behind that, the rating
-  // mixes across every record, and the latest activity of them all.
+  // §192/§194: one row per group in the cohort — members, how many actually recorded
+  // sessions this period, the student-activity records behind that, the rating
+  // mixes across every record, and the latest activity of them all. Clubs and
+  // extra classes share this table so both read the same way on the summary.
   let sectionNo = 2;
-  type ClubAgg = { members: number; active: number; records: number; latest: { title: string; month: string } | null; mix: { punctuality: Record<string, number>; performance: Record<string, number>; participation: Record<string, number>; conduct: Record<string, number> } };
-  const clubAgg = new Map<string, ClubAgg>();
-  const tally = (into: Record<string, number>, from: Record<string, number> | undefined) => {
-    for (const [k, v] of Object.entries(from ?? {})) if (v) into[k] = (into[k] || 0) + v;
-  };
-  for (const list of Object.values(clubs)) {
-    for (const c of list) {
-      let e = clubAgg.get(c.clubName);
-      if (!e) { e = { members: 0, active: 0, records: 0, latest: null, mix: { punctuality: {}, performance: {}, participation: {}, conduct: {} } }; clubAgg.set(c.clubName, e); }
-      e.members += 1;
-      if (c.activities > 0) {
-        e.active += 1;
-        e.records += c.activities;
+  const groupTable = (groups: Record<string, StudentClubSummary[]>, column: string, title: string, blurb: string) => {
+    type GroupAgg = { members: number; active: number; records: number; latest: { title: string; month: string } | null; mix: { punctuality: Record<string, number>; performance: Record<string, number>; participation: Record<string, number>; conduct: Record<string, number> } };
+    const agg = new Map<string, GroupAgg>();
+    const tally = (into: Record<string, number>, from: Record<string, number> | undefined) => {
+      for (const [k, v] of Object.entries(from ?? {})) if (v) into[k] = (into[k] || 0) + v;
+    };
+    for (const list of Object.values(groups)) {
+      for (const c of list) {
+        let e = agg.get(c.clubName);
+        if (!e) { e = { members: 0, active: 0, records: 0, latest: null, mix: { punctuality: {}, performance: {}, participation: {}, conduct: {} } }; agg.set(c.clubName, e); }
+        e.members += 1;
+        if (c.activities > 0) {
+          e.active += 1;
+          e.records += c.activities;
+        }
+        if (c.mix) {
+          tally(e.mix.punctuality, c.mix.punctuality);
+          tally(e.mix.performance, c.mix.performance);
+          tally(e.mix.participation, c.mix.participation);
+          tally(e.mix.conduct, c.mix.conduct);
+        }
+        if (c.latest && (!e.latest || c.latest.month >= e.latest.month)) e.latest = { title: c.latest.title, month: c.latest.month };
       }
-      if (c.mix) {
-        tally(e.mix.punctuality, c.mix.punctuality);
-        tally(e.mix.performance, c.mix.performance);
-        tally(e.mix.participation, c.mix.participation);
-        tally(e.mix.conduct, c.mix.conduct);
-      }
-      if (c.latest && (!e.latest || c.latest.month >= e.latest.month)) e.latest = { title: c.latest.title, month: c.latest.month };
     }
-  }
-  if (clubAgg.size) {
+    if (!agg.size) return;
     // Keep the header on the same page as at least the first table rows.
     w.need(90);
-    w.section(`${sectionNo++}. Clubs & activities`, 'One row per club the cohort belongs to. Records count each student-activity pairing; rating mixes span every recorded pairing in the period.');
-    w.table(['CLUB', 'MEMBERS', 'MEMBERS ACTIVE', 'STUDENT-ACTIVITY RECORDS', 'PUNCTUALITY', 'PERFORMANCE', 'PARTICIPATION', 'CONDUCT', 'LATEST ACTIVITY'],
-      [...clubAgg.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, e]) => [
+    w.section(`${sectionNo++}. ${title}`, blurb);
+    w.table([column, 'MEMBERS', 'MEMBERS ACTIVE', 'STUDENT-ACTIVITY RECORDS', 'PUNCTUALITY', 'PERFORMANCE', 'PARTICIPATION', 'CONDUCT', 'LATEST ACTIVITY'],
+      [...agg.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, e]) => [
         name, String(e.members), String(e.active), String(e.records),
         percentText(foldPunctualityTally(e.mix.punctuality), punctualityLabels),
         percentText(e.mix.performance),
@@ -808,7 +814,9 @@ export async function buildClassSummaryPdf(input: {
         percentText(e.mix.conduct),
         e.latest ? `${monthLabelShort(e.latest.month)} · ${e.latest.title}` : '—',
       ]), { fontSize: 6.5 });
-  }
+  };
+  groupTable(clubs, 'CLUB', 'Clubs & activities', 'One row per club the cohort belongs to. Records count each student-activity pairing; rating mixes span every recorded pairing in the period.');
+  groupTable(extraClasses, 'EXTRA CLASS', 'Extra classes', 'One row per extra class the cohort attends. Records count each student-activity pairing; rating mixes span every recorded pairing in the period.');
 
   if (months.length > 1) {
     w.section(`${sectionNo++}. Month-over-month coverage`, 'Lesson volume and punctuality mix per month across the whole cohort. Every month in the period is listed, including months with no recorded lessons.');
@@ -841,9 +849,9 @@ export async function downloadClassSummaryPdf(input: Parameters<typeof buildClas
 /** One PDF per student for the selected cohort, packed into a single ZIP file (§193). */
 export async function buildClassReportsZip(input: {
   school: string; period: Period; closedMonths?: string[]; summaries: Summary[]; comparison?: SubjectComparison[];
-  data?: Observation[]; rules: Rules; clubs?: Record<string, StudentClubSummary[]>; logoDataUrl?: string | null; onProgress?: (done: number, total: number) => void;
+  data?: Observation[]; rules: Rules; clubs?: Record<string, StudentClubSummary[]>; extraClasses?: Record<string, StudentClubSummary[]>; logoDataUrl?: string | null; onProgress?: (done: number, total: number) => void;
 }): Promise<{ bytes: Uint8Array; filename: string; count: number }> {
-  const { school, period, closedMonths = [], summaries, comparison = [], data = [], rules, clubs = {}, logoDataUrl = null, onProgress } = input;
+  const { school, period, closedMonths = [], summaries, comparison = [], data = [], rules, clubs = {}, extraClasses = {}, logoDataUrl = null, onProgress } = input;
   const JSZip = (await import('jszip')).default;
   const zip = new JSZip();
   const students = [...new Map(summaries.map((s) => [s.studentId, { id: s.studentId, name: s.studentName, code: s.studentCode, className: s.className }])).values()]
@@ -856,7 +864,7 @@ export async function buildClassReportsZip(input: {
     const comparable = comparison.filter((c) => c.studentId === student.id);
     const { doc, filename } = await buildStudentPdf({
       school, period, closedMonths, student, subjects, overall, comparable,
-      overallMonths: summarizeByMonth(studentRows, rules), raw: studentRows, rules, clubs: clubs[student.id] ?? [], logoDataUrl,
+      overallMonths: summarizeByMonth(studentRows, rules), raw: studentRows, rules, clubs: clubs[student.id] ?? [], extraClasses: extraClasses[student.id] ?? [], logoDataUrl,
     });
     zip.file(`${fileSafe(student.className)}/${filename}`, doc.output('arraybuffer'));
     done += 1;

@@ -44,6 +44,7 @@ import DataQualityView from '@/components/DataQualityView';
 import StatisticsView from '@/components/StatisticsView';
 import BehaviourView from '@/components/BehaviourView';
 import ClubsView from '@/components/ClubsView';
+import ExtraClassesView from '@/components/ExtraClassesView';
 import MonthlyEntryView from '@/components/MonthlyEntryView';
 import PeriodPicker from '@/components/PeriodPicker';
 import { resultTrend, type Observation, type Rules, type StudentClubSummary, type SubjectComparison } from '@/lib/reporting';
@@ -466,7 +467,11 @@ export default function Home() {
   const [monthlyReviewDetail, setMonthlyReviewDetail] = useState<any | null>(null);
   const [monthlyEntryTarget, setMonthlyEntryTarget] = useState<string | null>(null);
   const [monthlyEntryPrefill, setMonthlyEntryPrefill] = useState<{ classId: string; subjectId: string } | null>(null);
-  const [studentProfile, setStudentProfile] = useState<{ student: any; timeline: any[]; significant: any[] } | null>(null);
+  const [studentProfile, setStudentProfile] = useState<{ student: any; timeline: any[]; significant: any[]; clubs?: { id: string; name: string; active: boolean }[]; extraClasses?: { id: string; name: string; active: boolean }[] } | null>(null);
+  // Set by the "manage clubs/extra classes" links (Clubs header / student profile) so the target
+  // group opens with its roster editor instead of dropping the admin on a long list.
+  const [clubFocus, setClubFocus] = useState<string | null>(null);
+  const [extraClassFocus, setExtraClassFocus] = useState<string | null>(null);
   const [page, setPage] = useState('overview');
   const [search, setSearch] = useState('');
   // Typing a name should not fire a request per keystroke; the list waits for this to settle.
@@ -506,7 +511,7 @@ const [busy, setBusy] = useState(false);
   const [monthlySortCol, setMonthlySortCol] = useState<string>('studentName');
   const [monthlySortDir, setMonthlySortDir] = useState<'asc' | 'desc'>('asc');
   const [monthlySearch, setMonthlySearch] = useState('');
-  const [monthly, setMonthly] = useState<{ organization: string; period: Period; closedMonths: string[]; rules: Rules; summaries: Summary[]; comparison: SubjectComparison[]; raw: Observation[]; clubs: Record<string, StudentClubSummary[]> } | null>(null);
+  const [monthly, setMonthly] = useState<{ organization: string; period: Period; closedMonths: string[]; rules: Rules; summaries: Summary[]; comparison: SubjectComparison[]; raw: Observation[]; clubs: Record<string, StudentClubSummary[]>; extraClasses: Record<string, StudentClubSummary[]> } | null>(null);
 
   // Import state
   const [importKind, setImportKind] = useState<ImportKind>('students');
@@ -979,6 +984,7 @@ const [busy, setBusy] = useState(false);
         comparison: d.comparison ?? [],
         raw: d.data ?? [],
         clubs: d.clubs ?? {},
+        extraClasses: d.extraClasses ?? {},
       });
     });
   };
@@ -1016,6 +1022,7 @@ const [busy, setBusy] = useState(false);
           comparison: d.comparison ?? [],
           raw: d.data ?? [],
           clubs: d.clubs ?? {},
+          extraClasses: d.extraClasses ?? {},
         });
       })
       .catch((e) => { if (!cancelled) setError((e as Error).message); });
@@ -1322,6 +1329,7 @@ const [busy, setBusy] = useState(false);
         { id: 'quality', icon: ShieldAlert, title: 'Data Quality' },
         { id: 'behaviour', icon: AlertCircle, title: 'Behaviour Log' },
         { id: 'clubs', icon: Users, title: 'Clubs' },
+        { id: 'extraClasses', icon: BookOpen, title: 'Extra Classes' },
         { id: 'manage', icon: Layers3, title: 'Management' },
         { id: 'import', icon: Download, title: 'Import' },
         { id: 'settings', icon: Settings, title: 'Settings' },
@@ -1337,6 +1345,7 @@ const [busy, setBusy] = useState(false);
       { id: 'students', icon: GraduationCap, title: 'Class Rosters' },
       { id: 'behaviour', icon: AlertCircle, title: 'Behaviour Log' },
       { id: 'clubs', icon: Users, title: 'Clubs' },
+      { id: 'extraClasses', icon: BookOpen, title: 'Extra Classes' },
     ];
   }, [user]);
 
@@ -2386,6 +2395,7 @@ const [busy, setBusy] = useState(false);
                               school: monthly.organization, period: monthly.period, closedMonths: monthly.closedMonths,
                               summaries: monthly.summaries, comparison: monthly.comparison, data: monthly.raw, rules: monthly.rules,
                               clubs: monthly.clubs,
+                              extraClasses: monthly.extraClasses,
                               logoUrl: ref?.organization?.logoUrl || '/icons/school_logo.png',
                               onProgress: (done, total) => setNotice(`Building student PDFs… ${done} of ${total}`),
                             });
@@ -2403,6 +2413,7 @@ const [busy, setBusy] = useState(false);
                               school: monthly.organization, period: monthly.period, closedMonths: monthly.closedMonths,
                               summaries: monthly.summaries, comparison: monthly.comparison, rules: monthly.rules,
                               clubs: monthly.clubs,
+                              extraClasses: monthly.extraClasses,
                               logoUrl: ref?.organization?.logoUrl || '/icons/school_logo.png',
                             });
                             setNotice('Class summary PDF downloaded.');
@@ -2496,6 +2507,7 @@ const [busy, setBusy] = useState(false);
                       comparison={monthly.comparison}
                       data={monthly.raw}
                       clubs={monthly.clubs}
+                      extraClasses={monthly.extraClasses}
                       rules={monthly.rules}
                     />
                   </div>
@@ -2569,6 +2581,30 @@ const [busy, setBusy] = useState(false);
               setModalConfig={setModalConfig}
               school={ref.organization?.name || overview?.organization || 'School'}
               logoUrl={ref.organization?.logoUrl || '/icons/school_logo.png'}
+              onManageExtraClasses={() => { setExtraClassFocus(null); setPage('extraClasses'); }}
+              focusStudentId={clubFocus}
+              onFocusHandled={() => setClubFocus(null)}
+            />
+          )}
+
+          {/* ================= PAGE: EXTRA CLASSES ================= */}
+          {page === 'extraClasses' && user.role !== 'SUPER_ADMIN' && !ref && (
+            loadError ? <LoadErrorPanel message={loadError} onRetry={() => run(async () => { await refresh(); })} />
+                      : <Empty title="Loading extra classes" detail="Fetching students, classes and teachers." />
+          )}
+          {page === 'extraClasses' && user.role !== 'SUPER_ADMIN' && ref && (
+            <ExtraClassesView
+              api={api}
+              post={post}
+              userRole={user.role}
+              students={ref.students}
+              classes={ref.classes}
+              years={ref.years}
+              teachers={ref.teachers}
+              today={ref.today}
+              setModalConfig={setModalConfig}
+              focusStudentId={extraClassFocus}
+              onFocusHandled={() => setExtraClassFocus(null)}
             />
           )}
 
@@ -3678,6 +3714,8 @@ const [busy, setBusy] = useState(false);
           data={studentProfile}
           onClose={() => setStudentProfile(null)}
           api={api}
+          onManageClubs={() => { setClubFocus(studentProfile.student.id); setStudentProfile(null); setPage('clubs'); }}
+          onManageExtraClasses={() => { setExtraClassFocus(studentProfile.student.id); setStudentProfile(null); setPage('extraClasses'); }}
         />
       )}
     </div>

@@ -1,6 +1,6 @@
 'use client';
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Plus, RefreshCw, CheckCircle2, Edit3, Trash2, X, Search, Users, Clock3, FileArchive, Wand2, ClipboardList } from 'lucide-react';
+import { Plus, RefreshCw, CheckCircle2, Edit3, Trash2, X, Search, Users, Clock3, FileArchive, Wand2, ClipboardList, BookOpen } from 'lucide-react';
 import type { ModalConfig } from '@/components/Modal';
 import { downloadClubReportsZip, type ClubAcademicProfile } from '@/lib/reportPdf';
 import { punctualityLabels, punctualityOptionsFor, performanceLevels, participationLevels, conductLevels } from '@/lib/monthly';
@@ -56,7 +56,7 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function ClubsView({
-  api, post, userRole, students, classes, years, teachers, today, setModalConfig, school, logoUrl,
+  api, post, userRole, students, classes, years, teachers, today, setModalConfig, school, logoUrl, onManageExtraClasses, focusStudentId, onFocusHandled,
 }: {
   api: (view: string, params?: Record<string, string>) => Promise<any>;
   post: (action: string, data: unknown, extra?: Record<string, unknown>) => Promise<any>;
@@ -69,6 +69,10 @@ export default function ClubsView({
   setModalConfig: (config: ModalConfig | null) => void;
   school: string;
   logoUrl?: string | null;
+  onManageExtraClasses?: () => void;
+  /** Set when the admin followed a "manage clubs" link from a student profile. */
+  focusStudentId?: string | null;
+  onFocusHandled?: () => void;
 }) {
   const [data, setData] = useState<Payload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -108,6 +112,27 @@ export default function ClubsView({
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- clubs load once when the page opens
   }, []);
+
+  /* eslint-disable react-hooks/set-state-in-effect -- one-shot focus from a "manage clubs" link */
+  useEffect(() => {
+    if (!focusStudentId || !data) return;
+    const club = data.clubs.find((c) => data.members.some((m) => m.clubId === c.id && m.studentId === focusStudentId));
+    if (club) {
+      setExpanded(club.id);
+      if (club.active) {
+        setMemberSearch('');
+        setMemberDraft(data.members.filter((m) => m.clubId === club.id).map((m) => m.studentId));
+        setMemberClub(club.id);
+      } else {
+        setNotice(`"${club.name}" is archived. Reopen it from the Edit form to change its members.`);
+      }
+    } else {
+      setError('That student has no club you can manage. Pick a club and add them from its Edit form.');
+    }
+    onFocusHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a focus request is handled once, not on every refresh
+  }, [focusStudentId, data]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const showToast = (message: string) => {
     setNotice(message);
@@ -409,6 +434,11 @@ export default function ClubsView({
           <p>Record club activities and route them through administrator review (draft → submitted → approved or returned).</p>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
+          {onManageExtraClasses && (
+            <button className="btn outline" onClick={onManageExtraClasses} title="Open the Extra Classes page">
+              <BookOpen size={15} /> Extra Classes
+            </button>
+          )}
           {isAdmin && !clubForm && (
             <button className="btn primary" onClick={() => { setStudentSearch(''); setClubForm(blankClub()); }}>
               <Plus size={15} /> New Club
@@ -616,7 +646,7 @@ export default function ClubsView({
                   );
                 })}
                 {!members.length && (
-                   <tr><td colSpan={6} className="muted">This club has no members yet. {isAdmin ? 'Add members from Edit Club first.' : 'Use Manage members above to add students.'}</td></tr>
+                   <tr><td colSpan={6} className="muted">This club has no members yet. Use Manage members above to add students.</td></tr>
                 )}
               </tbody>
             </table>
@@ -694,7 +724,7 @@ export default function ClubsView({
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '18px 0 8px' }}>
                       <h3 style={{ fontSize: 13, margin: 0 }}>Members ({clubMembers.length})</h3>
-                      {!isAdmin && club.active && (
+                      {club.active && (
                         <button className="btn outline" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => (memberClub === club.id ? setMemberClub(null) : openMemberEditor(club))}>
                           <Users size={13} style={{ marginRight: 4 }} />{memberClub === club.id ? 'Close' : 'Manage members'}
                         </button>

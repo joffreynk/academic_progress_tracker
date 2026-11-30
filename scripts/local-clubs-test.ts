@@ -138,6 +138,8 @@ async function main() {
   check('duplicate club name rejected', created2.status >= 400, created2.body);
 
   const memberIds = (view.body.members as any[]).filter((m) => m.clubId === clubId).map((m) => m.studentId as string);
+  const memberProfile = await call(`/api/app?view=studentProfile&id=${memberIds[0]}`);
+  check('student profile exposes the club manage link target', memberProfile.status === 200 && ((memberProfile.body.clubs as any[]) || []).some((c) => c.id === clubId), memberProfile.body.clubs);
   const recordFor = (ids: string[], patch: Record<string, unknown> = {}) =>
     ids.map((studentId) => ({ studentId, punctuality: 'ALWAYS_ON_TIME', performance: 'GOOD', participation: 'ACTIVE', conduct: 'GOOD', comment: '', ...patch }));
   const saveActivity = (payload: Record<string, unknown>) => action('saveClubActivity', {

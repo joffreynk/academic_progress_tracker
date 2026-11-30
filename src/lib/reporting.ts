@@ -109,3 +109,8 @@ export function summarizeClubs(memberships:ClubMembership[],records:ClubRecordRo
  }
  return out;
 }
+/** Extra classes summarize exactly like clubs — same levels, same period rules, same per-month
+ *  breakdown — so `clubName` carries the extra-class name and every club renderer accepts it. */
+export function summarizeExtraClasses(memberships:ClubMembership[],records:ClubRecordRow[],months:string[]):Record<string,StudentClubSummary[]>{
+ return summarizeClubs(memberships,records,months);
+}

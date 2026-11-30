@@ -93,7 +93,7 @@ function ComparisonTable({ title, months, rows, closedMonths }: { title: string;
   );
 }
 
-export default function MonthlyOverview({ period, closedMonths = [], school, logoUrl = null, summaries, comparison = [], data = [], clubs = {}, rules, search = '', onSearch }:{period:Period;closedMonths?:string[];school:string;logoUrl?:string|null;summaries:Summary[];comparison?:SubjectComparison[];data?:Observation[];clubs?:Record<string,StudentClubSummary[]>;rules:Rules;search?:string;onSearch?:(v:string)=>void}){
+export default function MonthlyOverview({ period, closedMonths = [], school, logoUrl = null, summaries, comparison = [], data = [], clubs = {}, extraClasses = {}, rules, search = '', onSearch }:{period:Period;closedMonths?:string[];school:string;logoUrl?:string|null;summaries:Summary[];comparison?:SubjectComparison[];data?:Observation[];clubs?:Record<string,StudentClubSummary[]>;extraClasses?:Record<string,StudentClubSummary[]>;rules:Rules;search?:string;onSearch?:(v:string)=>void}){
   const [student,setStudent]=useState('');
 const [msg,setMsg]=useState<string|null>(null);const [zipping,setZipping]=useState(false);
 useEffect(()=>{if(!msg)return;const t=setTimeout(()=>setMsg(null),7000);return()=>clearTimeout(t);},[msg]);
@@ -109,6 +109,13 @@ useEffect(()=>{if(!msg)return;const t=setTimeout(()=>setMsg(null),7000);return()
   const overallMonths=useMemo(()=>summarizeByMonth(studentRows,rules),[studentRows,rules]);
   const months=period.months;
   const visible=summaries.filter(s=>`${s.studentName} ${s.studentCode} ${s.className} ${s.subjectName}`.toLowerCase().includes(search.toLowerCase()));
+  // Report sections after "3. Teacher / school comment" are conditional, so the numbering of the
+  // clubs block, the extra-class block and the trailing report information row is computed once.
+  const hasClubs=!!selected&&(clubs[selected.id]||[]).length>0;
+  const hasExtraClasses=!!selected&&(extraClasses[selected.id]||[]).length>0;
+  const clubsSectionNo=4;
+  const extraSectionNo=4+(hasClubs?1:0);
+  const infoSectionNo=4+(hasClubs?1:0)+(hasExtraClasses?1:0);
 
 const exportStudentMonthly = async () => {
    if (!selected) return;
@@ -212,7 +219,7 @@ const exportStudentMonthly = async () => {
     if (!selected) return;
     await downloadStudentPdf({
       school, period, closedMonths, student: { id: selected.id, name: selected.name, code: selected.code, className: selected.className },
-      subjects, overall, comparable, overallMonths, raw: studentRows, rules, clubs: clubs[selected.id] ?? [], logoUrl,
+      subjects, overall, comparable, overallMonths, raw: studentRows, rules, clubs: clubs[selected.id] ?? [], extraClasses: extraClasses[selected.id] ?? [], logoUrl,
     });
     setMsg('Student follow-up PDF downloaded.');
   };
@@ -224,7 +231,7 @@ const exportStudentMonthly = async () => {
     setMsg(`Building PDF reports for ${names.length} students…`);
     try {
       const result = await downloadClassReportsZip({
-        school, period, closedMonths, summaries, comparison, data, rules, clubs, logoUrl,
+        school, period, closedMonths, summaries, comparison, data, rules, clubs, extraClasses, logoUrl,
         onProgress: (done, total) => setMsg(`Building PDF reports… ${done} of ${total}`),
       });
       setMsg(`Class reports ZIP downloaded: ${result.filename} (${result.count} student PDFs).`);
@@ -261,7 +268,8 @@ const exportStudentMonthly = async () => {
    </div>}
 
    <h3>3. Teacher / school comment</h3>{overall.observations.length?<ul>{overall.observations.map((o,i)=><li key={i}>{o.date} · {o.subject}: {o.comment}</li>)}</ul>:<p>No significant observations recorded for this period.</p>}
-   {(clubs[selected.id]||[]).length>0&&<><h3>4. Clubs &amp; activities</h3><ul>{(clubs[selected.id]||[]).map(c=><li key={c.clubName}><strong>{c.clubName}</strong> — {c.activities?`${c.activities} activit${c.activities===1?'y':'ies'}${c.months.length?` · ${periodMonthsLabel(c.months)}`:''}${c.latest?` · Latest: ${c.latest.title}${c.latest.comment?` (${c.latest.comment})`:''}`:''}${c.mix?` · ${[c.mix.punctuality&&Object.keys(c.mix.punctuality).length?`Punctuality ${percentText(foldPunctualityTally(c.mix.punctuality), punctualityLabels)}`:null,c.mix.performance&&Object.keys(c.mix.performance).length?`Performance ${percentText(c.mix.performance)}`:null,c.mix.participation&&Object.keys(c.mix.participation).length?`Participation ${percentText(c.mix.participation)}`:null,c.mix.conduct&&Object.keys(c.mix.conduct).length?`Conduct ${percentText(c.mix.conduct)}`:null].filter(Boolean).join(' · ')}`:''}`:'Member · no activities recorded in this period'}</li>)}</ul></>}
-   <h3>{(clubs[selected.id]||[]).length?'5':'4'}. Report information</h3><p>Generated {new Date().toLocaleDateString('en-GB')} · Data period: {label} ({period.from} to {period.to}) · Rule version {overall.version} · Based on submitted, under-review and approved lesson records.</p></article>}
+   {hasClubs&&<><h3>{clubsSectionNo}. Clubs &amp; activities</h3><ul>{(clubs[selected.id]||[]).map(c=><li key={c.clubName}><strong>{c.clubName}</strong> — {c.activities?`${c.activities} activit${c.activities===1?'y':'ies'}${c.months.length?` · ${periodMonthsLabel(c.months)}`:''}${c.latest?` · Latest: ${c.latest.title}${c.latest.comment?` (${c.latest.comment})`:''}`:''}${c.mix?` · ${[c.mix.punctuality&&Object.keys(c.mix.punctuality).length?`Punctuality ${percentText(foldPunctualityTally(c.mix.punctuality), punctualityLabels)}`:null,c.mix.performance&&Object.keys(c.mix.performance).length?`Performance ${percentText(c.mix.performance)}`:null,c.mix.participation&&Object.keys(c.mix.participation).length?`Participation ${percentText(c.mix.participation)}`:null,c.mix.conduct&&Object.keys(c.mix.conduct).length?`Conduct ${percentText(c.mix.conduct)}`:null].filter(Boolean).join(' · ')}`:''}`:'Member · no activities recorded in this period'}</li>)}</ul></>}
+   {hasExtraClasses&&<><h3>{extraSectionNo}. Extra classes</h3><ul>{(extraClasses[selected.id]||[]).map(c=><li key={c.clubName}><strong>{c.clubName}</strong> — {c.activities?`${c.activities} session${c.activities===1?'':'s'}${c.months.length?` · ${periodMonthsLabel(c.months)}`:''}${c.latest?` · Latest: ${c.latest.title}${c.latest.comment?` (${c.latest.comment})`:''}`:''}${c.mix?` · ${[c.mix.punctuality&&Object.keys(c.mix.punctuality).length?`Punctuality ${percentText(foldPunctualityTally(c.mix.punctuality), punctualityLabels)}`:null,c.mix.performance&&Object.keys(c.mix.performance).length?`Performance ${percentText(c.mix.performance)}`:null,c.mix.participation&&Object.keys(c.mix.participation).length?`Participation ${percentText(c.mix.participation)}`:null,c.mix.conduct&&Object.keys(c.mix.conduct).length?`Conduct ${percentText(c.mix.conduct)}`:null].filter(Boolean).join(' · ')}`:''}`:'Member · no sessions recorded in this period'}</li>)}</ul></>}
+   <h3>{infoSectionNo}. Report information</h3><p>Generated {new Date().toLocaleDateString('en-GB')} · Data period: {label} ({period.from} to {period.to}) · Rule version {overall.version} · Based on submitted, under-review and approved lesson records.</p></article>}
  </section>;
 }

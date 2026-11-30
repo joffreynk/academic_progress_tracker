@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect } from 'react';
-import { X, Calendar, User, Clock, AlertTriangle, TrendingUp, CheckCircle, Award } from 'lucide-react';
+import { X, Calendar, User, Clock, AlertTriangle, TrendingUp, CheckCircle, Award, BookOpen, Users } from 'lucide-react';
 import type { MonthlyTrend } from '@/lib/reporting';
 import { punctualityLabels, type PunctualityKey } from '@/lib/monthly';
 
@@ -38,16 +38,22 @@ interface StudentProfileData {
   };
   timeline: TimelineRecord[];
   significant: BehaviourItem[];
+  clubs?: { id: string; name: string; active: boolean }[];
+  extraClasses?: { id: string; name: string; active: boolean }[];
 }
 
 export default function StudentProfileModal({
   data,
   onClose,
   api,
+  onManageClubs,
+  onManageExtraClasses,
 }: {
   data: StudentProfileData;
   onClose: () => void;
   api: (view: string, params?: Record<string, string>) => Promise<any>;
+  onManageClubs?: () => void;
+  onManageExtraClasses?: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<'overview' | 'records' | 'trends' | 'attendance' | 'behaviour'>('overview');
   const [trends, setTrends] = useState<MonthlyTrend[]>([]);
@@ -78,7 +84,7 @@ export default function StudentProfileModal({
       .finally(() => setLoadingTrends(false));
   }, [activeTab, triedTrends, data.student.id, api]);
 
-  const { student, timeline, significant } = data;
+  const { student, timeline, significant, clubs = [], extraClasses = [] } = data;
 
   // Punctuality tally across the merged report timeline (attendance is no longer reported).
   const punct = { onTime: 0, late: 0, absent: 0 };
@@ -147,6 +153,76 @@ export default function StudentProfileModal({
                   </div>
                 </div>
               </div>
+
+              {/* Each block is independent: both can appear, one can appear, or neither when the
+                  child has no membership in that dimension. No empty headings or fallback buttons. */}
+              {onManageClubs && clubs.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <h4>Clubs</h4>
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>CLUB</th>
+                          <th>STATUS</th>
+                          <th>ACTION</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {clubs.map((club) => (
+                          <tr key={club.id}>
+                            <td><strong>{club.name}</strong></td>
+                            <td>
+                              <span className={`badge ${club.active ? 'badge-active' : 'badge-inactive'}`}>
+                                {club.active ? 'Active' : 'Archived'}
+                              </span>
+                            </td>
+                            <td>
+                              <button type="button" className="tiny-button" onClick={onManageClubs}>
+                                <Users size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Manage
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {onManageExtraClasses && extraClasses.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <h4>Extra Classes</h4>
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>GROUP</th>
+                          <th>STATUS</th>
+                          <th>ACTION</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {extraClasses.map((group) => (
+                          <tr key={group.id}>
+                            <td><strong>{group.name}</strong></td>
+                            <td>
+                              <span className={`badge ${group.active ? 'badge-active' : 'badge-inactive'}`}>
+                                {group.active ? 'Active' : 'Archived'}
+                              </span>
+                            </td>
+                            <td>
+                              <button type="button" className="tiny-button" onClick={onManageExtraClasses}>
+                                <BookOpen size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Manage
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <h4>Recent Report Activity</h4>
               {timeline.length === 0 ? (
